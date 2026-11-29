@@ -70,6 +70,9 @@
 #include <QSizePolicy>
 #include <QSplitter>
 #include <QLabel>
+#include <QFontMetrics>
+#include <QSlider>
+#include <QDoubleSpinBox>
 #include <QPushButton>
 #include <QToolButton>
 #include <QCheckBox>
@@ -124,59 +127,6 @@
 #include "parammodeler_config.h"
 #include <windows.h>
 #define DEBUG_LOG( msg ) OutputDebugStringW( msg )
-
-// ============================================================
-// 分组分隔线：绘制 "———— Roof ————" 风格的虚线分隔标题
-// 左右虚线延伸到边缘，文字居中，背后有背景色"断线"留白
-// ============================================================
-class SectionDivider : public QWidget
-{
-public:
-    explicit SectionDivider( const QString &text, QWidget *parent = nullptr )
-        : QWidget( parent ), m_text( text )
-    {
-        setFixedHeight( 22 );
-        setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Fixed );
-    }
-
-protected:
-    void paintEvent( QPaintEvent * ) override
-    {
-        QPainter p( this );
-        p.setRenderHint( QPainter::Antialiasing, true );
-
-        QFont f = font();
-        f.setBold( true );
-        f.setPixelSize( 11 );
-        p.setFont( f );
-        QFontMetrics fm( f );
-
-        const int textW = fm.horizontalAdvance( m_text );
-        const int pad   = 12;                                // 文字两侧留白
-        const int gapW  = textW + pad * 2;                   // 断线总宽度
-        const int y     = height() / 2;
-
-        // 虚线（全宽），文字区域会被背景覆盖形成"断线"效果
-        QPen linePen( QColor( 0xaa, 0xaa, 0xaa ), 1, Qt::DashLine );
-        p.setPen( linePen );
-        p.drawLine( 0, y, width(), y );
-
-        // 用背景色擦除文字背后的线段
-        QColor bg = palette().window().color();
-        p.setPen( Qt::NoPen );
-        p.setBrush( bg );
-        const double left = ( width() - gapW ) / 2.0;
-        p.drawRect( QRectF( left, y - fm.height() / 2.0, gapW, fm.height() ) );
-
-        // 文字
-        p.setPen( QColor( 0x88, 0x88, 0x88 ) );
-        p.setBrush( Qt::NoBrush );
-        p.drawText( QRectF( 0, 0, width(), height() ), Qt::AlignCenter, m_text );
-    }
-
-private:
-    QString m_text;
-};
 
 // ============================================================
 // 微调辅助：Ctrl+滚轮 = 10x 精调（步长缩小为 1/10）
@@ -273,6 +223,7 @@ ParamModelerDock::ParamModelerDock( QgisInterface *iface, QWidget *parent )
   initConnections();
   initPreview();
   initPointNet();
+  alignParameterAndTransformRows();
 
   ui->btnPointNetClassify->setEnabled( false );
   ui->btnInverseParams->setEnabled( false );
@@ -295,102 +246,23 @@ void ParamModelerDock::setPrimitiveType( const QString &name )
 
 ParamModelerDock::~ParamModelerDock()
 {
-  resetFitEvaluation();
+  if ( m_fitTimer )
+    m_fitTimer->stop();
+  if ( m_previewTimer )
+    m_previewTimer->stop();
+  m_fitCloudPoints.clear();
+  m_displayFitPoints.clear();
+  m_fitBaseline.clear();
   stopFineTune3D();
   stopManualTranslate3D();
-  ParamModelerScene3D::clearRealtimePreviewMesh( mIface );
+  // Destroy cached Qt3D preview entities directly via QPointer without querying mIface->mapCanvases3D(),
+  // which can be partially torn down during QGIS exit.
+  ParamModelerScene3D::clearRealtimePreviewMesh( nullptr );
   m_modelLayer = nullptr;
   delete ui;
 }
 
 // ======================= init helpers =======================
-
-// ============================================================
-// 参数分组：在复杂基元（4+ 参数）的 QFormLayout 中插入 "———— Title ————" 分隔线
-// 使用自定义 SectionDivider widget，绘制全宽虚线 + 居中加粗文字
-// QFormLayout::insertRow(widget) 使用 SpanningRole 占满两列，
-// 但 SectionDivider 固定高度 22px，不影响其他行的双列宽度计算
-// ============================================================
-static void insertSectionHeader( QFormLayout *form, int row, const QString &title )
-{
-    if ( !form || row < 0 || row > form->rowCount() )
-        return;
-    auto *divider = new SectionDivider( title );
-    form->insertRow( row, divider );
-}
-
-static void applyParameterGroups( Ui::ParamModelerDock *ui )
-{
-    auto fmt = [&]( QWidget *page ) -> QFormLayout * {
-        return page ? qobject_cast<QFormLayout *>( page->layout() ) : nullptr;
-    };
-
-    // 插入顺序：从底部到顶部（避免索引偏移）
-
-    // GabledRoof: Body(L,W), Roof(Total height, Wall ratio, Ridge ratio).
-    if ( QFormLayout *f = fmt( ui->pageGabledRoof ) )
-    {
-        insertSectionHeader( f, 2, ParamModelerDock::tr( "Roof / Height" ) );
-        insertSectionHeader( f, 0, ParamModelerDock::tr( "Body" ) );
-    }
-
-    // PyramidRoof (4 rows): Body(L,W) → Roof(Total height, Wall ratio)
-    if ( QFormLayout *f = fmt( ui->pagePyramidRoof ) )
-    {
-        insertSectionHeader( f, 2, ParamModelerDock::tr( "Roof / Height" ) );
-        insertSectionHeader( f, 0, ParamModelerDock::tr( "Body" ) );
-    }
-
-    // CylinderDome (4 rows): Cylinder(R, Total H, Cyl ratio) → Dome(Bulge)
-    if ( QFormLayout *f = fmt( ui->pageCylinderHemisphere ) )
-    {
-        insertSectionHeader( f, 3, ParamModelerDock::tr( "Dome" ) );
-        insertSectionHeader( f, 0, ParamModelerDock::tr( "Cylinder" ) );
-    }
-
-    // LHouse (5 rows)：不插分组标题，因为 Height 横跨 Body/Wing 两组语义
-
-    // TruncatedPyramidRoof (6 rows): BottomL,BottomW → TopL,TopW → Height
-    if ( QFormLayout *f = fmt( ui->pageTPRoof ) )
-    {
-        insertSectionHeader( f, 4, ParamModelerDock::tr( "Height" ) );
-        insertSectionHeader( f, 2, ParamModelerDock::tr( "Top" ) );
-        insertSectionHeader( f, 0, ParamModelerDock::tr( "Bottom" ) );
-    }
-
-    // AsymmetricGableHouse (6 rows): Body(L,W) → Roof(Total H, Wall ratio) → Ridge
-    if ( QFormLayout *f = fmt( ui->pageAsymmetricGableHouse ) )
-    {
-        insertSectionHeader( f, 4, ParamModelerDock::tr( "Ridge" ) );
-        insertSectionHeader( f, 2, ParamModelerDock::tr( "Roof" ) );
-        insertSectionHeader( f, 0, ParamModelerDock::tr( "Body" ) );
-    }
-
-    // FourStageRoundTower: Base -> Middle -> Top -> Eave
-    if ( QFormLayout *f = fmt( ui->pageFourStageRoundTower ) )
-    {
-        insertSectionHeader( f, 6, ParamModelerDock::tr( "Eave" ) );
-        insertSectionHeader( f, 5, ParamModelerDock::tr( "Top" ) );
-        insertSectionHeader( f, 2, ParamModelerDock::tr( "Middle" ) );
-        insertSectionHeader( f, 0, ParamModelerDock::tr( "Base" ) );
-    }
-
-    // TwoGableHouses (7 rows): Body(L1,L2,W) → Roof → Orientation
-    if ( QFormLayout *f = fmt( ui->pageTwoGableHouses ) )
-    {
-        insertSectionHeader( f, 5, ParamModelerDock::tr( "Orientation" ) );
-        insertSectionHeader( f, 3, ParamModelerDock::tr( "Roof" ) );
-        insertSectionHeader( f, 0, ParamModelerDock::tr( "Body" ) );
-    }
-
-    // IndentedCuboid (8 rows): Outer(L,W,H) → Inner → Offset
-    if ( QFormLayout *f = fmt( ui->pageIndentedCuboid ) )
-    {
-        insertSectionHeader( f, 6, ParamModelerDock::tr( "Offset" ) );
-        insertSectionHeader( f, 3, ParamModelerDock::tr( "Inner" ) );
-        insertSectionHeader( f, 0, ParamModelerDock::tr( "Outer" ) );
-    }
-}
 
 void ParamModelerDock::initUiControls()
 {
@@ -577,9 +449,6 @@ void ParamModelerDock::initUiControls()
   ui->labelTGRoofHeight->setText( tr( "Wall ratio:" ) );
   ui->labelTGAngle->setText( tr( "Angle:" ) );
   ui->labelTGRidgeRatio->setText( tr( "Ridge ratio:" ) );
-
-  // ---- 参数分组标题：在复杂基元（4+ 参数）的 QFormLayout 中插入加粗分隔线 ----
-  applyParameterGroups( ui );
 }
 
 void ParamModelerDock::initDimensionDirectionControls()
@@ -883,17 +752,6 @@ void ParamModelerDock::initPointNet()
   m_fitTimer->setSingleShot( true );
   m_fitTimer->setInterval( 200 );
   connect( m_fitTimer, &QTimer::timeout, this, &ParamModelerDock::updateFitEvaluation );
-  ui->menuLoad3D->addSeparator();
-  QAction *fitStatisticsAction = ui->menuLoad3D->addAction( tr( "Fit statistics and tolerance..." ) );
-  connect( fitStatisticsAction, &QAction::triggered, this, &ParamModelerDock::showFitEvaluationDetails );
-  connect( ui->btnFaceFit, &QPushButton::clicked, this, &ParamModelerDock::showFaceFitView );
-  ui->btnFaceFit->setIcon( QgsApplication::getThemeIcon( QStringLiteral( "/mActionScaleFeature.svg" ) ) );
-  m_fineTune3DBtn = new QPushButton( tr( "3D fine-tune" ), this );
-  m_fineTune3DBtn->setCheckable( true );
-  m_fineTune3DBtn->setIcon( QgsApplication::getThemeIcon( QStringLiteral( "/mActionVertexTool.svg" ) ) );
-  m_fineTune3DBtn->setToolTip( tr( "Drag or scroll on 3D orange handles in the 3D view to adjust model dimensions. Press Ctrl+Z to undo or Esc to exit." ) );
-  ui->layoutAlignmentButtons->insertWidget( ui->layoutAlignmentButtons->indexOf( ui->btnFaceFit ) + 1, m_fineTune3DBtn );
-  connect( m_fineTune3DBtn, &QPushButton::clicked, this, &ParamModelerDock::toggleFineTune3D );
 
   ui->widgetInversionPanel->setVisible( false );
   ui->widgetInversionPanel->setMinimumWidth( 0 );
@@ -908,16 +766,134 @@ void ParamModelerDock::initPointNet()
   ui->btnInverseParams->setText( tr( "Fit parameters" ) );
   ui->labelPointCloudWorkflowTitle->setText( tr( "Point Cloud Tools" ) );
 
-  // 线框模式复选框：微调参数时只显示模型边线，不遮挡点云
+  // 线框模式复选框：移至「点云工具」标题栏右侧，与下方四个并排工具按钮分离
   mWireframeModeCheckBox = ui->checkBoxWireframe;
   mWireframeModeCheckBox->setText( tr( "Wireframe" ) );
   mWireframeModeCheckBox->setChecked( false );
   mWireframeModeCheckBox->setToolTip( tr( "Show only model edges so the point cloud is fully visible during fine-tuning." ) );
+  ui->layoutAlignmentButtons->removeWidget( mWireframeModeCheckBox );
+  ui->layoutPointCloudWorkflow->removeWidget( ui->labelPointCloudWorkflowTitle );
+  auto *workflowHeaderLayout = new QHBoxLayout();
+  workflowHeaderLayout->setContentsMargins( 0, 0, 0, 0 );
+  workflowHeaderLayout->setSpacing( 6 );
+  workflowHeaderLayout->addWidget( ui->labelPointCloudWorkflowTitle );
+  workflowHeaderLayout->addStretch( 1 );
+  workflowHeaderLayout->addWidget( mWireframeModeCheckBox );
+  ui->layoutPointCloudWorkflow->insertLayout( 0, workflowHeaderLayout );
   connect( mWireframeModeCheckBox, &QCheckBox::toggled, this, [this]( bool checked ) {
     ParamModelerScene3D::setWireframeMode( checked );
     if ( m_realtimeModelLoaded )
       onUpdatePreview();
   } );
+
+  // 四个并排功能按钮：3D对齐、二维微调、三维微调、自动微调（样式、最小高度、伸缩比例完全一致）
+  ui->layoutAlign3DControls->removeWidget( ui->btnAlign3D );
+  ui->layoutAlignmentButtons->removeWidget( ui->widgetAlign3DControls );
+  ui->widgetAlign3DControls->setVisible( false );
+  ui->btnAlign3DMenu->setVisible( false );
+
+  m_manualTranslate3DBtn = ui->btnAlign3D;
+  m_manualTranslate3DBtn->setParent( ui->pointCloudWorkflow );
+  m_manualTranslate3DBtn->setText( tr( "Align in 3D" ) );
+  m_manualTranslate3DBtn->setIcon( QgsApplication::getThemeIcon( QStringLiteral( "/3d.svg" ) ) );
+  m_manualTranslate3DBtn->setToolTip( tr( "Move the upper-corner red X (top center for round models) to a 3D cloud point. Right-click or Esc cancels." ) );
+  m_manualTranslate3DBtn->setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Fixed );
+  m_manualTranslate3DBtn->setMinimumHeight( 24 );
+  connect( m_manualTranslate3DBtn, &QPushButton::clicked, this, &ParamModelerDock::startManualTranslate3D );
+
+  ui->btnFaceFit->setText( tr( "2D face fit" ) );
+  ui->btnFaceFit->setIcon( QgsApplication::getThemeIcon( QStringLiteral( "/mActionScaleFeature.svg" ) ) );
+  ui->btnFaceFit->setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Fixed );
+  ui->btnFaceFit->setMinimumHeight( 24 );
+  connect( ui->btnFaceFit, &QPushButton::clicked, this, &ParamModelerDock::showFaceFitView );
+
+  m_fineTune3DBtn = new QPushButton( tr( "3D fine-tune" ), ui->pointCloudWorkflow );
+  m_fineTune3DBtn->setCheckable( true );
+  m_fineTune3DBtn->setIcon( QgsApplication::getThemeIcon( QStringLiteral( "/mActionVertexTool.svg" ) ) );
+  m_fineTune3DBtn->setToolTip( tr( "Drag or scroll on 3D orange handles in the 3D view to adjust model dimensions. Press Ctrl+Z to undo or Esc to exit." ) );
+  m_fineTune3DBtn->setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Fixed );
+  m_fineTune3DBtn->setMinimumHeight( 24 );
+  connect( m_fineTune3DBtn, &QPushButton::clicked, this, &ParamModelerDock::toggleFineTune3D );
+
+  m_autoFineTuneBtn = new QPushButton( tr( "Auto fine-tune" ), ui->pointCloudWorkflow );
+  m_autoFineTuneBtn->setIcon( QgsApplication::getThemeIcon( QStringLiteral( "/mActionOptions.svg" ) ) );
+  m_autoFineTuneBtn->setToolTip( tr( "Select one parameter of the current model and optimize it using Simulated Annealing while keeping other parameters fixed." ) );
+  m_autoFineTuneBtn->setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Fixed );
+  m_autoFineTuneBtn->setMinimumHeight( 24 );
+  connect( m_autoFineTuneBtn, &QPushButton::clicked, this, &ParamModelerDock::showAutoFineTuneDialog );
+
+  ui->layoutAlignmentButtons->removeWidget( ui->btnFaceFit );
+  ui->layoutAlignmentButtons->addWidget( m_manualTranslate3DBtn, 1 );
+  ui->layoutAlignmentButtons->addWidget( ui->btnFaceFit, 1 );
+  ui->layoutAlignmentButtons->addWidget( m_fineTune3DBtn, 1 );
+  ui->layoutAlignmentButtons->addWidget( m_autoFineTuneBtn, 1 );
+
+  // 高级 3D 对齐菜单（保留锚点设置与三面拟合角点，接入「场景」菜单及「3D 对齐」右键菜单）
+  auto *alignMenu = new QMenu( tr( "More 3D alignment options" ), this );
+  auto *anchorMenu = alignMenu->addMenu( tr( "Anchor point" ) );
+  auto *anchorGroup = new QActionGroup( anchorMenu );
+  anchorGroup->setExclusive( true );
+  auto addAnchorAction = [this, anchorMenu, anchorGroup]( const QString &text, AnchorPointMode mode, bool checked = false ) {
+    QAction *action = anchorMenu->addAction( text );
+    action->setCheckable( true );
+    action->setChecked( checked );
+    anchorGroup->addAction( action );
+    connect( action, &QAction::triggered, this, [this, mode] {
+      m_manualAlign3DAnchorMode = mode;
+      if ( m_anchorLockMode != AnchorPointMode::None )
+      {
+        m_anchorLockMode = mode;
+        retargetAnchorLockToCurrentPosition();
+      }
+    } );
+  };
+  addAnchorAction( tr( "Upper current anchor" ), AnchorPointMode::UpperOrigin, true );
+  addAnchorAction( tr( "Top min X / min Y" ), AnchorPointMode::TopMinMin );
+  addAnchorAction( tr( "Top max X / min Y" ), AnchorPointMode::TopMaxMin );
+  addAnchorAction( tr( "Top min X / max Y" ), AnchorPointMode::TopMinMax );
+  addAnchorAction( tr( "Top max X / max Y" ), AnchorPointMode::TopMaxMax );
+  addAnchorAction( tr( "Top center" ), AnchorPointMode::TopCenter );
+  alignMenu->addSeparator();
+  auto *fitCornerAction = alignMenu->addAction( tr( "Fit corner from three faces..." ) );
+  fitCornerAction->setToolTip( tr( "Available for Cuboid, TruncatedPyramidRoof, LHouse and IndentedCuboid. Select two walls and the flat top, then confirm the virtual corner." ) );
+  alignMenu->setToolTipsVisible( true );
+  connect( alignMenu, &QMenu::aboutToShow, this, [this, fitCornerAction] {
+    const QString type = this->primitiveType();
+    fitCornerAction->setEnabled( type == QStringLiteral( "FlatRoofHouse" ) ||
+                                 type == QStringLiteral( "FlatTopHipRoofHouse" ) ||
+                                 type == QStringLiteral( "LShapedHouse" ) ||
+                                 type == QStringLiteral( "RecessedRoofHouse" ) );
+  } );
+  connect( fitCornerAction, &QAction::triggered, this, [this] {
+    stopManualTranslate3D();
+    startTranslate3D( true );
+  } );
+  m_manualTranslate3DBtn->setContextMenuPolicy( Qt::CustomContextMenu );
+  connect( m_manualTranslate3DBtn, &QWidget::customContextMenuRequested, this, [this, alignMenu]( const QPoint &pos ) {
+    alignMenu->exec( m_manualTranslate3DBtn->mapToGlobal( pos ) );
+  } );
+
+  // 将 3D 对齐、二维微调、三维微调、自动微调及线框模式加入「场景」菜单
+  ui->menuLoad3D->addSeparator();
+  QAction *align3DAction = ui->menuLoad3D->addAction( QgsApplication::getThemeIcon( QStringLiteral( "/3d.svg" ) ), tr( "Align in 3D" ) );
+  connect( align3DAction, &QAction::triggered, this, &ParamModelerDock::startManualTranslate3D );
+  ui->menuLoad3D->addMenu( alignMenu );
+  QAction *faceFitAction = ui->menuLoad3D->addAction( QgsApplication::getThemeIcon( QStringLiteral( "/mActionScaleFeature.svg" ) ), tr( "2D face fit" ) );
+  connect( faceFitAction, &QAction::triggered, this, &ParamModelerDock::showFaceFitView );
+  QAction *fineTune3DAction = ui->menuLoad3D->addAction( QgsApplication::getThemeIcon( QStringLiteral( "/mActionVertexTool.svg" ) ), tr( "3D fine-tune" ) );
+  fineTune3DAction->setCheckable( true );
+  connect( fineTune3DAction, &QAction::triggered, this, &ParamModelerDock::toggleFineTune3D );
+  connect( m_fineTune3DBtn, &QPushButton::toggled, fineTune3DAction, &QAction::setChecked );
+  QAction *autoFineTuneAction = ui->menuLoad3D->addAction( QgsApplication::getThemeIcon( QStringLiteral( "/mActionOptions.svg" ) ), tr( "Auto fine-tune (Simulated Annealing)..." ) );
+  connect( autoFineTuneAction, &QAction::triggered, this, &ParamModelerDock::showAutoFineTuneDialog );
+  ui->menuLoad3D->addSeparator();
+  QAction *wireframeAction = ui->menuLoad3D->addAction( tr( "Wireframe" ) );
+  wireframeAction->setCheckable( true );
+  wireframeAction->setChecked( mWireframeModeCheckBox->isChecked() );
+  connect( wireframeAction, &QAction::toggled, mWireframeModeCheckBox, &QCheckBox::setChecked );
+  connect( mWireframeModeCheckBox, &QCheckBox::toggled, wireframeAction, &QAction::setChecked );
+  QAction *fitStatisticsAction = ui->menuLoad3D->addAction( tr( "Fit statistics and tolerance..." ) );
+  connect( fitStatisticsAction, &QAction::triggered, this, &ParamModelerDock::showFitEvaluationDetails );
 
   // DL预测值复位按钮：一键将所有参数恢复到深度学习推理结果
   m_resetAnchorBtn = new QPushButton( tr( "Reset prediction" ), this );
@@ -949,65 +925,188 @@ void ParamModelerDock::initPointNet()
   connect( ui->stackedWidgetParams, &QStackedWidget::currentChanged, this, fitParameterPage );
   fitParameterPage( ui->stackedWidgetParams->currentIndex() );
   connect( m_resetAnchorBtn, &QPushButton::clicked, this, &ParamModelerDock::resetToDlAnchor );
+}
 
-  ui->btnFaceFit->setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Fixed );
+void ParamModelerDock::alignParameterAndTransformRows()
+{
+  constexpr int kRowSpacing = 6;
+  constexpr int kDirectionSlotWidth = 24;
+  constexpr int kOuterHorizMargin = 9;
 
-  ui->widgetAlign3DControls->setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Fixed );
-  ui->layoutAlignmentButtons->setStretch( 0, 1 );
-  ui->layoutAlignmentButtons->setStretch( 1, 1 );
-  ui->layoutAlignmentButtons->setStretch( 2, 0 );
-  m_manualTranslate3DBtn = ui->btnAlign3D;
-  m_manualTranslate3DBtn->setText( tr( "Align in 3D" ) );
-  m_manualTranslate3DBtn->setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Fixed );
-  auto *align3DMenuBtn = ui->btnAlign3DMenu;
-  align3DMenuBtn->setArrowType( Qt::DownArrow );
-  align3DMenuBtn->setPopupMode( QToolButton::InstantPopup );
-  align3DMenuBtn->setFixedWidth( 24 );
-  align3DMenuBtn->setSizePolicy( QSizePolicy::Fixed, QSizePolicy::Fixed );
-  align3DMenuBtn->setToolTip( tr( "More 3D alignment options" ) );
-  auto *alignMenu = new QMenu( align3DMenuBtn );
-  auto *anchorMenu = alignMenu->addMenu( tr( "Anchor point" ) );
-  auto *anchorGroup = new QActionGroup( anchorMenu );
-  anchorGroup->setExclusive( true );
-  auto addAnchorAction = [this, anchorMenu, anchorGroup]( const QString &text, AnchorPointMode mode, bool checked = false ) {
-    QAction *action = anchorMenu->addAction( text );
-    action->setCheckable( true );
-    action->setChecked( checked );
-    anchorGroup->addAction( action );
-    connect( action, &QAction::triggered, this, [this, mode] {
-      m_manualAlign3DAnchorMode = mode;
-      if ( m_anchorLockMode != AnchorPointMode::None )
+  const QFontMetrics fm = fontMetrics();
+  const int spinWidth = std::max( {
+    96,
+    fm.horizontalAdvance( QStringLiteral( "-999999.99" ) ) + 34,
+    fm.horizontalAdvance( QStringLiteral( "0.000000" ) ) + 34
+  } );
+
+  ui->layoutParameters->setContentsMargins( kOuterHorizMargin, 6, kOuterHorizMargin, 6 );
+  ui->stackedWidgetParams->setContentsMargins( 0, 0, 0, 0 );
+  ui->verticalLayout->setContentsMargins( kOuterHorizMargin, 6, kOuterHorizMargin, 6 );
+  ui->layoutRotationGroup->setContentsMargins( 0, 0, 0, 0 );
+
+  auto normalizeRow = [&]( QHBoxLayout *row, QWidget *parentWidget ) {
+    if ( !row )
+      return;
+    row->setContentsMargins( 0, 0, 0, 0 );
+    row->setSpacing( kRowSpacing );
+
+    QLabel *rowLabel = nullptr;
+    QSlider *rowSlider = nullptr;
+    QDoubleSpinBox *rowSpin = nullptr;
+    QToolButton *dirButton = nullptr;
+
+    for ( int idx = 0; idx < row->count(); ++idx )
+    {
+      QWidget *w = row->itemAt( idx )->widget();
+      if ( !w )
+        continue;
+      if ( auto *lbl = qobject_cast<QLabel *>( w ) )
+        rowLabel = lbl;
+      else if ( auto *slider = qobject_cast<QSlider *>( w ) )
+        rowSlider = slider;
+      else if ( auto *spin = qobject_cast<QDoubleSpinBox *>( w ) )
+        rowSpin = spin;
+      else if ( auto *btn = qobject_cast<QToolButton *>( w ) )
+        dirButton = btn;
+    }
+
+    if ( rowLabel )
+    {
+      rowLabel->setAlignment( Qt::AlignLeft | Qt::AlignVCenter );
+      rowLabel->setSizePolicy( QSizePolicy::Fixed, QSizePolicy::Preferred );
+      row->setStretchFactor( rowLabel, 0 );
+    }
+
+    if ( rowSlider )
+    {
+      if ( rowSlider == ui->sliderHCRRadius )
       {
-        m_anchorLockMode = mode;
-        retargetAnchorLockToCurrentPosition();
+        bool hasLeadingStretch = row->count() > 0 && row->itemAt( 0 )->spacerItem() != nullptr;
+        if ( !hasLeadingStretch )
+          row->insertStretch( 0, 1 );
       }
-    } );
+      else
+      {
+        rowSlider->setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Fixed );
+        rowSlider->setMinimumWidth( 80 );
+        row->setStretchFactor( rowSlider, 1 );
+      }
+    }
+
+    if ( rowSpin )
+    {
+      rowSpin->setFixedWidth( spinWidth );
+      rowSpin->setSizePolicy( QSizePolicy::Fixed, QSizePolicy::Fixed );
+      row->setStretchFactor( rowSpin, 0 );
+    }
+
+    if ( dirButton )
+    {
+      dirButton->setFixedSize( kDirectionSlotWidth, 24 );
+      row->setStretchFactor( dirButton, 0 );
+    }
+    else if ( !parentWidget->findChild<QWidget *>( QStringLiteral( "directionSlotPlaceholder_%1" ).arg( reinterpret_cast<quintptr>( row ) ), Qt::FindDirectChildrenOnly ) )
+    {
+      auto *slot = new QWidget( parentWidget );
+      slot->setObjectName( QStringLiteral( "directionSlotPlaceholder_%1" ).arg( reinterpret_cast<quintptr>( row ) ) );
+      slot->setFixedSize( kDirectionSlotWidth, 24 );
+      slot->setSizePolicy( QSizePolicy::Fixed, QSizePolicy::Fixed );
+      slot->setAttribute( Qt::WA_TransparentForMouseEvents, true );
+      slot->setFocusPolicy( Qt::NoFocus );
+      row->addWidget( slot, 0 );
+    }
   };
-  addAnchorAction( tr( "Upper current anchor" ), AnchorPointMode::UpperOrigin, true );
-  addAnchorAction( tr( "Top min X / min Y" ), AnchorPointMode::TopMinMin );
-  addAnchorAction( tr( "Top max X / min Y" ), AnchorPointMode::TopMaxMin );
-  addAnchorAction( tr( "Top min X / max Y" ), AnchorPointMode::TopMinMax );
-  addAnchorAction( tr( "Top max X / max Y" ), AnchorPointMode::TopMaxMax );
-  addAnchorAction( tr( "Top center" ), AnchorPointMode::TopCenter );
-  alignMenu->addSeparator();
-  auto *fitCornerAction = alignMenu->addAction( tr( "Fit corner from three faces..." ) );
-  fitCornerAction->setToolTip( tr( "Available for Cuboid, TruncatedPyramidRoof, LHouse and IndentedCuboid. Select two walls and the flat top, then confirm the virtual corner." ) );
-  alignMenu->setToolTipsVisible( true );
-  align3DMenuBtn->setMenu( alignMenu );
-  connect( alignMenu, &QMenu::aboutToShow, this, [this, fitCornerAction] {
-    const QString type = this->primitiveType();
-    fitCornerAction->setEnabled( type == QStringLiteral( "FlatRoofHouse" ) ||
-                                 type == QStringLiteral( "FlatTopHipRoofHouse" ) ||
-                                 type == QStringLiteral( "LShapedHouse" ) ||
-                                 type == QStringLiteral( "RecessedRoofHouse" ) );
+
+  for ( int i = 0; i < ui->stackedWidgetParams->count(); ++i )
+  {
+    QWidget *page = ui->stackedWidgetParams->widget( i );
+    auto *form = page ? qobject_cast<QFormLayout *>( page->layout() ) : nullptr;
+    if ( !form )
+      continue;
+    form->setContentsMargins( 0, 4, 0, 4 );
+    form->setHorizontalSpacing( kRowSpacing );
+    form->setLabelAlignment( Qt::AlignLeft | Qt::AlignVCenter );
+    form->setFieldGrowthPolicy( QFormLayout::AllNonFixedFieldsGrow );
+
+    for ( int r = 0; r < form->rowCount(); ++r )
+    {
+      if ( QLayoutItem *labelItem = form->itemAt( r, QFormLayout::LabelRole ) )
+      {
+        if ( auto *lbl = qobject_cast<QLabel *>( labelItem->widget() ) )
+        {
+          lbl->setAlignment( Qt::AlignLeft | Qt::AlignVCenter );
+          lbl->setSizePolicy( QSizePolicy::Fixed, QSizePolicy::Preferred );
+        }
+      }
+      if ( QLayoutItem *fieldItem = form->itemAt( r, QFormLayout::FieldRole ) )
+      {
+        if ( auto *row = qobject_cast<QHBoxLayout *>( fieldItem->layout() ) )
+          normalizeRow( row, page );
+      }
+    }
+  }
+
+  const QList<QHBoxLayout *> transformRows = {
+    ui->layoutTranslateX,
+    ui->layoutTranslateY,
+    ui->layoutTranslateZ,
+    ui->layoutROmega,
+    ui->layoutRPhi,
+    ui->layoutRKappa
+  };
+  for ( QHBoxLayout *row : transformRows )
+    normalizeRow( row, ui->groupBoxTransform );
+
+  connect( ui->stackedWidgetParams, &QStackedWidget::currentChanged, this, [this]( int ) {
+    syncParameterLabelWidths();
   } );
-  connect( fitCornerAction, &QAction::triggered, this, [this] {
-    stopManualTranslate3D();
-    startTranslate3D( true );
-  } );
-  m_manualTranslate3DBtn->setIcon( QgsApplication::getThemeIcon( QStringLiteral( "/3d.svg" ) ) );
-  m_manualTranslate3DBtn->setToolTip( tr( "Move the upper-corner red X (top center for round models) to a 3D cloud point. Right-click or Esc cancels." ) );
-  connect( m_manualTranslate3DBtn, &QPushButton::clicked, this, &ParamModelerDock::startManualTranslate3D );
+  syncParameterLabelWidths();
+}
+
+void ParamModelerDock::syncParameterLabelWidths()
+{
+  QList<QLabel *> labels = {
+    ui->labelTX,
+    ui->labelTY,
+    ui->labelTZ,
+    ui->labelROmega,
+    ui->labelRPhi,
+    ui->labelRKappa
+  };
+
+  QWidget *page = ui->stackedWidgetParams->currentWidget();
+  auto *form = page ? qobject_cast<QFormLayout *>( page->layout() ) : nullptr;
+  if ( form )
+  {
+    for ( int r = 0; r < form->rowCount(); ++r )
+    {
+      if ( QLayoutItem *labelItem = form->itemAt( r, QFormLayout::LabelRole ) )
+      {
+        if ( auto *lbl = qobject_cast<QLabel *>( labelItem->widget() ) )
+          labels.append( lbl );
+      }
+    }
+  }
+
+  int labelWidth = 80;
+  for ( QLabel *lbl : labels )
+  {
+    if ( lbl )
+      labelWidth = std::max( labelWidth, lbl->fontMetrics().horizontalAdvance( lbl->text() ) + 8 );
+  }
+
+  for ( QLabel *lbl : labels )
+  {
+    if ( lbl )
+      lbl->setFixedWidth( labelWidth );
+  }
+
+  if ( page )
+  {
+    const int height = std::max( page->sizeHint().height(), page->minimumSizeHint().height() );
+    ui->stackedWidgetParams->setFixedHeight( height + 2 * ui->stackedWidgetParams->frameWidth() );
+  }
 }
 
 void ParamModelerDock::onPrimitiveChanged( const QString &prim )

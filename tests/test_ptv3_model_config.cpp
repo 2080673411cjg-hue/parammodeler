@@ -36,6 +36,7 @@ int main( int argc, char **argv )
   const QString oldBaseline = QStringLiteral( "_v13_normals" );
   const QString oldTowerDefault = QStringLiteral( "_v14_clear_height_normals" );
   const QString baseline = QStringLiteral( "_v14_normals" );
+  const QString bboxResidualV15 = QStringLiteral( "_v15_normals" );
   const QString towerDefault = QStringLiteral( "_v14_normals" );
   check( ParamModelerConfig::ptv3RegressionSuffix() == baseline, "common default is v14" );
   check( ParamModelerConfig::ptv3TowerRegressionSuffix() == towerDefault, "tower default is v14" );
@@ -44,7 +45,13 @@ int main( int argc, char **argv )
   {
     const auto &entry = ParamModelerPrimitiveNames::entries()[i];
     const QString name = QString::fromLatin1( entry.name );
-    const QString suffix = name == QStringLiteral( "CurvedRoofRoundHouse" ) ? towerDefault : baseline;
+    const bool isV15Class = name == QStringLiteral( "FlatRoofHouse" ) ||
+                            name == QStringLiteral( "PyramidalRoofHouse" ) ||
+                            name == QStringLiteral( "FlatTopHipRoofHouse" ) ||
+                            name == QStringLiteral( "RecessedRoofHouse" );
+    const QString suffix = name == QStringLiteral( "CurvedRoofRoundHouse" )
+      ? towerDefault
+      : ( isV15Class ? bboxResidualV15 : baseline );
     for ( const QString &alias : { name, QString::fromLatin1( entry.legacy ) } )
     {
       const auto config = regressionConfig( PointNetBackend::PTv3, alias );

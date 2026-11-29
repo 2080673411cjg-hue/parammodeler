@@ -32,11 +32,9 @@ namespace ParamModelerConfig
 
   // ---- model version selectors (persisted in QgsSettings) ----
 
-  QString classifyModelName();          // e.g.  pct_cls_v2
+  QString classifyModelName();
   QString regressionModelPrefix();      // e.g.  pointnext_reg_  (PointNeXt legacy)
   QString regressionModelSuffix();      // e.g.  _v2              (PointNeXt legacy)
-  QString pctClassifyLogDir();          // e.g.  E:/pointnet/pct_simple/logs/pct_cls_v4
-  QString pctRegressionSuffix();        // e.g.  _v4_normals      (PCT default variant)
   QString ptv3ClassifyLogDir();
   QString ptv3RegressionSuffix( const QString &primitiveType = QString() ); // class-specific selection, or common suffix
   QString ptv3TowerRegressionSuffix();  // empty follows the common suffix

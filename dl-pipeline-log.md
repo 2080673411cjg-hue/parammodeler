@@ -1,6 +1,52 @@
 # Deep Learning Pipeline 完整日志
 
-> 最后更新 2026-11-26
+> 最后更新 2026-11-29
+
+### v2.6.1（2026-11-29） 阶段二 v15 接入、渐变色点云着色、模拟退火自动微调与主面板整理
+
+- 发布插件源码版本 `v2.6.1`（`parammodeler.cpp` 同步更新为 `Version 2.6.1`），汇总自 `v2.6.0` 以来的全部改动（含 2026-11-26 阶段二 `v15` 四类接入与移除 PCT）。
+- **8 档距离渐变色点云着色（绿 → 黄 → 橙 → 红）**：
+  - 在 `parammodeler_fit_metrics.h`、`parammodeler_scene3d.h/.cpp`、`parammodeler_dock.h`、`parammodeler_dock_alignment.cpp` 中将微调期间的二值红/绿着色升级为按点到模型表面距离比例分档的 8 档渐变色谱（误差越小越偏亮绿，接近及超出容差平滑过渡至黄、橙、深红），并同步更新 `tests/test_fit_metrics.cpp` 与中英文翻译 `i18n/parammodeler_zh_CN.ts/.qm`。
+- **单参数模拟退火自动微调（「自动微调」）**：
+  - 在 `parammodeler_fit_metrics.h`、`parammodeler_dock.h/.cpp`、`parammodeler_dock_alignment.cpp` 中新增 `showAutoFineTuneDialog()`，支持拟合完成后在保持其余参数不变的前提下选定单个形状参数执行三阶段模拟退火（全局粗扫描 + 柯西-洛伦兹扰动与停滞重退火 + 局部精细抛光），并在存在方向控制时自动比较并选用最优固定端/中心伸缩方式；弹窗内嵌实时 RMSE 收敛曲线控件（`AnnealingCurveWidget`），执行过程中同步刷新三维梯度误差着色。
+- **修复直接关闭 QGIS 时的访问冲突崩溃（`0xC0000005`）**：
+  - 在 `parammodeler.h/.cpp` 中将 `mDock` 改为 `QPointer<ParamModelerDock>` 并在 `unload()` 中主动移除销毁；在 `parammodeler_dock.cpp` 的 `~ParamModelerDock()` 中停止计时器并调用 `ParamModelerScene3D::clearRealtimePreviewMesh( nullptr )` 避免析构阶段访问已销毁的画布；在 `parammodeler_scene3d.cpp` 中使用 `QPointer` 保护 `sRealtimePreviewMeshes` 与 `setFitMetricText()` 状态栏文字引用，消除退出 QGIS 时读取无效指针导致的崩溃。
+- **主面板点云工具栏与「场景」菜单整理**：
+  - 在 `parammodeler_dock.cpp` 的 `initPointNet()` 中将「3D 对齐」「二维微调」「三维微调」「自动微调」统一为高度 `24 px`、等比例伸缩（`1:1:1:1`）的四个并排按钮，并将原下拉菜单收拢至「3D 对齐」右键菜单及「场景」菜单（同时把上述 4 项功能与「线框」开关一并接入 `ui->menuLoad3D`）；将「线框」复选框移至「点云工具」标题栏右侧。
+- **参数区与位姿区控件对齐及移除分组分隔标题**：
+  - 在 `parammodeler_dock.h/.cpp` 中新增 `alignParameterAndTransformRows()` 与 `syncParameterLabelWidths()`：统一全部参数页与「位置与旋转」行的外边距与 `6 px` 行内间距、按字体度量统一全部 `QDoubleSpinBox` 固定宽度（下限 `96 px`）、为可见 `QSlider` 设置一致的 `Expanding` 伸缩（隐藏滑条的 `BarrelRoofHouse` 只读半径行插入左侧拉伸保持对齐）、在最右侧保留独立的 `24 px` 方向按钮列（无方向按钮行补透明 `24×24` 占位控件），并在切换基元时动态同步两侧标签列宽。
+  - 按用户要求移除 `parammodeler_dock.cpp` 中各基元参数页的虚线分组分隔标题（删除 `SectionDivider` 类、`insertSectionHeader()`、`applyParameterGroups()` 及其调用）。
+- **验证**：`parammodeler_dock.cpp` 等修改文件通过 `scripts/check_plugin_syntax.ps1` MSVC 语法检查，`tests/test_translations.py`（6/6）通过；需重新编译插件 DLL 后在 QGIS 中运行验收。
+
+### 2026-11-26（已纳入 v2.6.1） 阶段二 `v15` 四类训练完成与插件接入、物理辅助单位统一及移除 PCT
+
+- **阶段二（`v15` 重训级）：`bbox_residual` 四类物理辅助特征统一 + 机载下墙稀疏退化增强**：
+  - `scripts/main_reg.py`（已同步至 `E:/pointnet/ptv3_simple/main_reg.py`）：
+    - 新增 `BBOX_RESIDUAL_ROBUST_BBOX_MODE = "xy_quantile_005_995_v1"` 与 `--robust_physical_bbox`，使 `FlatRoofHouse`、`PyramidalRoofHouse`、`FlatTopHipRoofHouse`、`RecessedRoofHouse` 在 `--canonical_aux_units physical` 下采用 `0.5%~99.5%` XY 分位数包围盒计算物理米制辅助跨度，并在训练/测试/推理期保持单位一致。
+    - 新增在线机载下墙稀疏退化增强 `apply_airborne_wall_dropout()` 与 `--wall_dropout_prob`（默认 `0.0`，`v15` 训练取 `0.18`）：仅在 `train=True` 时随机对中下段立面墙体（`0.04 < rel_z < 0.58` 且 `|nz| < 0.45`）抽稀至保留 `10%~30%`，完整保留底部接地带（`<= 0.04`）与屋顶/檐口上簇（`>= 0.58`），直接复用现有 PCL 法向缓存，无需重算数据或法向。
+  - `scripts/augment_dataset.py`：同步增加可选离线增强 `thin_lower_walls()` 与 `--wall_dropout` / `--wall_dropout_prob`。
+  - `scripts/train_ptv3_reg.py`（已同步至 `E:/pointnet/ptv3_simple/train_ptv3_reg.py`）：新增 `--bbox_residual_physical_aux` 与 `--wall_dropout_prob`，并在开启后为上述四类自动附加 `--test_orientation geometry` 评测；明确 `v15` 对比训练保留 `v14` 基线的 `--spatial_pyramid --coupled_geom_loss_weight 0.2 --truncated_scale_balanced`。
+- **阶段二 `v15` 四类完整训练与测试集结果（每类 1600/200/200，100 轮，对比 `v14`）**：
+  - 四类累计训练耗时约 `3 小时 32 分 25 秒`（`FlatRoofHouse` `00:51:43.8`、`PyramidalRoofHouse` `00:53:09.1`、`FlatTopHipRoofHouse` `00:53:56.7`、`RecessedRoofHouse` `00:53:35.5`），四类几何朝向（`geometry`）测试均 `200/200` 接受、`0` 失败：
+    - `FlatRoofHouse`（`ptv3_reg_flatroof_v15_normals`，best epoch 97）：
+      - 已知朝向（`metadata`）：`geom_footprint_long` MAE `0.4252 → 0.0436 m`（**-89.7%**，`R²=0.9999`），`geom_footprint_short` MAE `0.3332 → 0.0412 m`（**-87.6%**，`R²=0.9999`），`geom_total_height` MAE `0.1595 → 0.1741 m`，Mean MAE `0.3059 → 0.0863 m`（**-71.8%**）。
+      - 几何未知朝向（`geometry`）：长/宽/高 MAE 为 `0.0461 / 0.0475 / 0.1731 m`，Mean MAE `0.0889 m`。
+    - `PyramidalRoofHouse`（`ptv3_reg_pyramidalroof_v15_normals`，best epoch 88）：
+      - 已知朝向（`metadata`）：`geom_footprint_long` MAE `0.4294 → 0.0491 m`（**-88.6%**，`R²=0.9999`），`geom_footprint_short` MAE `0.3522 → 0.0476 m`（**-86.5%**，`R²=0.9999`），`geom_total_height` MAE `0.1656 → 0.1782 m`，`wallRatio` MAE `0.0103 → 0.0149`，Mean MAE `0.2394 → 0.0725 m`（**-69.7%**）。
+      - 几何未知朝向（`geometry`）：长/宽/高/墙高比 MAE 为 `0.0573 / 0.0540 / 0.1790 m / 0.0152`，Mean MAE `0.0764 m`。
+    - `FlatTopHipRoofHouse`（`ptv3_reg_flattophip_v15_normals`，best epoch 92，`val_selection_score` 从 `v14` 的 `0.0234` 降至 `0.0141`）：
+      - 已知朝向（`metadata`）：`geom_footprint_long` MAE `0.4859 → 0.0688 m`（**-85.8%**，`R²=0.9998`），`geom_footprint_short` MAE `0.4311 → 0.0717 m`（**-83.4%**，`R²=0.9998`），`geom_top_long_ratio` MAE `0.0163 → 0.0176`，`geom_top_short_ratio` MAE `0.0165 → 0.0196`，`geom_total_height` MAE `0.1988 → 0.2102 m`，`wallRatio` MAE `0.0128 → 0.0159`，Mean MAE `0.1936 → 0.0673 m`（**-65.2%**）。
+      - 几何未知朝向（`geometry`）：`geom_footprint_long` `0.5024 → 0.0783 m`（**-84.4%**），`geom_footprint_short` `0.4247 → 0.0839 m`（**-80.2%**），Mean MAE `0.1970 → 0.0723 m`（**-63.3%**）。
+    - `RecessedRoofHouse`（`ptv3_reg_recessedroof_v15_normals`，best epoch 87）：
+      - 已知朝向（`metadata`）：`geom_footprint_long` MAE `0.5235 → 0.0832 m`（**-84.1%**，`R²=0.9999`），`geom_footprint_short` MAE `0.4439 → 0.0646 m`（**-85.4%**，`R²=0.9999`），`geom_total_height` MAE `0.2210 → 0.2104 m`（**-4.8%**），`innerHeight` MAE `0.3879 → 0.4012 m`，四项边距比例 MAE `0.0104~0.0150 → 0.0177~0.0199`，Mean MAE `0.2033 → 0.1042 m`（**-48.7%**）。
+      - 几何未知朝向（`geometry`）：长/宽/总高/内高 MAE 为 `0.0878 / 0.0798 / 0.2070 / 0.3938 m`，Mean MAE `0.1053 m`。
+- **插件与服务端接入 `v15`**：
+  - `parammodeler_config.cpp` 与 `scripts/ptv3_server.py`（已同步至 `E:/pointnet/ptv3_simple/ptv3_server.py`）：当通用回归后缀处于默认 `_v14_normals` 时，`FlatRoofHouse`、`PyramidalRoofHouse`、`FlatTopHipRoofHouse`、`RecessedRoofHouse` 四类自动路由至 `_v15_normals`，其余 9 类保持 `_v14_normals`；若用户显式指定其他通用后缀（如 `_v10_normals`），所有类别仍按显式后缀选择。同步更新 `tests/test_ptv3_model_config.cpp` 与 `tests/test_tower_training.py`。
+- **插件移除 PCT，仅保留 PTv3**：
+  - `parammodeler_dock_estimation.cpp`：移除模型下拉框中的 `PCT` 选项，固定显示并路由 `PTv3`。
+  - `parammodeler_config.h/.cpp`：移除 `pctClassifyLogDir()`、`pctRegressionSuffix()` 及路径设置弹窗中的「PCT 分类模型目录 / PCT 回归默认后缀」配置项。
+  - `parammodeler_pointnet.h/.cpp`：移除 `PointNetBackend::PCT` 枚举、`pctBestSuffix` 与相关分支，并将悬空屋顶高度重建 `reconstructSuspendedRoofHeights()` 统一改为传入规范化后的 `result.className`。
+- **验证**：`tests/test_aux_units.py`（25/25）、`tests/test_canonical_pipeline.py`（20/20）、`tests/test_tower_training.py`（42/42）、`tests/test_translations.py`（6/6）及修改后的 C++ 源文件 MSVC 语法检查全部通过。
 
 ### v2.6.0（2026-11-26） 真实物理点云稳健尺度、悬空屋顶重建、三维微调与 PTv3 v16/v14 接入
 

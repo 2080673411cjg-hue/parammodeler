@@ -297,6 +297,87 @@ class AuxiliaryUnitTests(unittest.TestCase):
         # Legacy aux bbox_x / bbox_y / bbox_z are divided by self.scale (10.0) -> [2.0, 1.0, 0.5]
         np.testing.assert_allclose(captured_outlier["aux"][:3], [2.0, 1.0, 0.5], atol=1e-3)
 
+    def test_stage2_bbox_residual_physical_aux_and_robust_bbox(self):
+        mode = regression.BBOX_RESIDUAL_ROBUST_BBOX_MODE
+        self.add_outlier()
+        for class_name in regression.BBOX_RESIDUAL_CLASSES:
+            with self.subTest(class_name=class_name):
+                regression.validate_canonical_bbox_mode(mode, class_name, True, False, "physical")
+                captured_phys, _ = self.predict(False, units="physical", bbox_mode=mode, class_name=class_name)
+                captured_norm, _ = self.predict(True, units="physical", bbox_mode=mode, class_name=class_name)
+                np.testing.assert_allclose(captured_phys["aux"], captured_norm["aux"], rtol=1e-5)
+                np.testing.assert_allclose(captured_phys["aux"][:3], [20.0, 10.0, 50.0], atol=1e-3)
+        with self.assertRaisesRegex(ValueError, "bbox_residual class"):
+            regression.validate_canonical_bbox_mode(mode, "GableRoofHouse", True, False, "physical")
+
+    def test_stage2_airborne_wall_dropout_preserves_roof_and_footing(self):
+        # Construct 600 points: 100 footing (z=0.0), 300 lower wall (z=0.1..0.5), 200 roof (z=0.7..1.0)
+        rng = np.random.default_rng(7)
+        footing = np.column_stack((rng.uniform(-1, 1, 100), rng.uniform(-1, 1, 100), np.zeros(100)))
+        wall = np.column_stack((rng.uniform(-1, 1, 300), rng.uniform(-1, 1, 300), rng.uniform(0.1, 0.5, 300)))
+        roof = np.column_stack((rng.uniform(-1, 1, 200), rng.uniform(-1, 1, 200), rng.uniform(0.7, 1.0, 200)))
+        pts = np.vstack((footing, wall, roof)).astype(np.float32)
+        normals = np.zeros_like(pts)
+        normals[:100, 2] = -1.0
+        normals[100:400, 0] = 1.0  # vertical wall normals (|nz| < 0.45)
+        normals[400:, 2] = 1.0
+
+        thinned_pts, thinned_normals = regression.apply_airborne_wall_dropout(
+            pts, normals, rng=np.random.default_rng(123), keep_ratio_range=(0.15, 0.15)
+        )
+        self.assertEqual(len(thinned_pts), len(thinned_normals))
+        # Footing and roof points are untouched; wall points thinned from 300 -> 45
+        self.assertEqual(int((thinned_pts[:, 2] <= 0.04).sum()), 100)
+        self.assertEqual(int((thinned_pts[:, 2] >= 0.58).sum()), 200)
+        self.assertEqual(int(((thinned_pts[:, 2] > 0.04) & (thinned_pts[:, 2] < 0.58)).sum()), 45)
+
+    def test_stage2_train_ptv3_reg_command_generation(self):
+        import sys
+        scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        try:
+            import train_ptv3_reg
+        finally:
+            if scripts_dir in sys.path:
+                sys.path.remove(scripts_dir)
+
+        args = SimpleNamespace(
+            data_root="E:/pointnet/datasets_aug",
+            log_root="logs",
+            run_tag="v15",
+            batch_size=4,
+            epochs=100,
+            seed=42,
+            num_workers=2,
+            normal_workers=2,
+            normal_backend="pcl",
+            normal_threads=4,
+            cache_points=True,
+            ptv3_repo=None,
+            canonical_align=True,
+            lhouse_canonical=False,
+            grid_size=0.02,
+            patch_size=128,
+            flash=False,
+            truncated_scale_balanced=False,
+            bbox_residual_physical_aux=True,
+            wall_dropout_prob=0.18,
+        )
+        flat_recipe = next(r for r in train_ptv3_reg.RECIPES if r[0] == "FlatRoofHouse")
+        gable_recipe = next(r for r in train_ptv3_reg.RECIPES if r[0] == "GableRoofHouse")
+        _, flat_train, _ = train_ptv3_reg.commands(args, flat_recipe)
+        _, gable_train, _ = train_ptv3_reg.commands(args, gable_recipe)
+        self.assertIn("--canonical_aux_units", flat_train)
+        self.assertIn("physical", flat_train)
+        self.assertIn("--robust_physical_bbox", flat_train)
+        self.assertIn("--wall_dropout_prob", flat_train)
+        self.assertIn("0.18", flat_train)
+        self.assertNotIn("--robust_physical_bbox", gable_train)
+        self.assertIn("--wall_dropout_prob", gable_train)
+        self.assertTrue(train_ptv3_reg.needs_geometry_test(args, flat_recipe))
+        self.assertFalse(train_ptv3_reg.needs_geometry_test(args, gable_recipe))
+
 
 if __name__ == "__main__":
     unittest.main()

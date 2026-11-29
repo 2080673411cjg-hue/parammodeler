@@ -59,6 +59,42 @@ Tolerance: %6 | N: %7</source><translation>初始 → 当前（场景坐标单�
     <message><source>Fit statistics</source><translation>拟合统计</translation></message>
     <message><source>2D face fit</source><translation>二维微调</translation></message>
     <message><source>3D fine-tune</source><translation>三维微调</translation></message>
+    <message><source>Auto fine-tune</source><translation>自动微调</translation></message>
+    <message><source>Auto fine-tune (Simulated Annealing)...</source><translation>自动微调（模拟退火）...</translation></message>
+    <message><source>Auto fine-tune (Simulated Annealing)</source><translation>自动微调（模拟退火）</translation></message>
+    <message><source>Select one parameter of the current model and optimize it using Simulated Annealing while keeping other parameters fixed.</source><translation>选定当前模型的某个参数，固定其他参数不变，使用模拟退火算法自动搜索最优拟合值。</translation></message>
+    <message><source>Load a model and its point cloud into the 3D view first.</source><translation>请先将模型及其点云加载到三维视图中。</translation></message>
+    <message><source>Target parameter:</source><translation>微调参数：</translation></message>
+    <message><source>Fixed end:</source><translation>固定端选择：</translation></message>
+    <message><source>Auto-select best fixed end (Recommended)</source><translation>自动探测最优固定端（推荐）</translation></message>
+    <message><source>Keep lower/left/bottom end fixed</source><translation>保持下端 / 左端 / 底端不动</translation></message>
+    <message><source>Keep upper/right/top end fixed</source><translation>保持上端 / 右端 / 顶端不动</translation></message>
+    <message><source>Keep center fixed (symmetric resize)</source><translation>保持中心不动（双向对称伸缩）</translation></message>
+    <message><source>RMSE convergence curve (shown during annealing)</source><translation>RMSE 退火收敛曲线（点击“开始退火微调”后实时绘制）</translation></message>
+    <message><source>Green: Best RMSE</source><translation>绿线：当前最优 RMSE</translation></message>
+    <message><source>Orange: Trial RMSE</source><translation>橙线：退火试探 RMSE</translation></message>
+    <message><source>Search range (±):</source><translation>搜索范围（±）：</translation></message>
+    <message><source>Objective:</source><translation>优化目标：</translation></message>
+    <message><source>Hybrid (minimize RMSE + maximize surface fit)</source><translation>综合最优（兼顾三维 RMSE 与表面贴合率）</translation></message>
+    <message><source>Minimize 3D RMSE</source><translation>最小化三维残差（RMSE）</translation></message>
+    <message><source>Maximize surface fit rate</source><translation>最大化表面贴合率</translation></message>
+    <message><source>Iterations:</source><translation>退火迭代步数：</translation></message>
+    <message><source>Initial temperature:</source><translation>初始温度：</translation></message>
+    <message><source>Start annealing</source><translation>开始退火微调</translation></message>
+    <message><source>Restore before tune</source><translation>恢复微调前</translation></message>
+    <message><source>Close</source><translation>关闭</translation></message>
+    <message><source>Current %1 = %2 | 3D RMSE: %3 | Surface fit: %4%</source><translation>当前 %1 = %2 | 三维 RMSE：%3 | 表面贴合率：%4%</translation></message>
+    <message><source>Annealing step %1/%2 (T = %3)</source><translation>正在退火迭代 %1/%2（温度 T = %3）</translation></message>
+    <message><source>Simulated annealing finished (%1/%2 steps) — applied best value</source><translation>模拟退火完成（%1/%2 步）—— 已自动应用最优参数</translation></message>
+    <message><source>Simulated annealing stopped at step %1/%2 — applied best value so far</source><translation>模拟退火已在第 %1/%2 步停止 —— 已应用当前最优参数</translation></message>
+    <message><source>Restored to value before annealing</source><translation>已恢复至本次退火微调前的参数值</translation></message>
+    <message><source>%1
+Value: %2 → Best %3 (Current %4)
+RMSE: %5 → Best %6 (Current %7)
+Surface fit: %8% → Best %9% (Current %10%)</source><translation>%1
+参数值：%2 → 最优 %3（当前试探 %4）
+三维 RMSE：%5 → 最优 %6（当前 %7）
+表面贴合率：%8% → 最优 %9%（当前 %10%）</translation></message>
     <message><source>Drag or scroll on 3D orange handles in the 3D view to adjust model dimensions. Press Ctrl+Z to undo or Esc to exit.</source><translation>在三维视图中拖动橙色控制点或在其上滚动鼠标滚轮来调整模型尺寸。按 Ctrl+Z 撤销，按 Esc 退出。</translation></message>
     <message><source>%1
 Drag or scroll wheel to adjust. Orange moves, purple stays fixed. Ctrl+Z to undo.</source><translation>%1
@@ -106,13 +142,13 @@ Drag or scroll wheel to adjust. Orange moves, purple stays fixed. Ctrl+Z to undo
     <message><source>Drag the recess floor to change depth, or the top edge to adjust the rim with the floor fixed.</source><translation>拖槽底点可调深度。拖顶部边可升降槽口，槽底保持固定。</translation></message>
     <message><source>Resize exceeds the model translation range.</source><translation>此次调整超出模型的平移范围。</translation></message>
     <message><source>Load a supported model and its point cloud to fine-tune in 2D.</source><translation>请加载支持二维微调的模型及其点云。</translation></message>
-    <message><source>Green within 3D fit tolerance, red outside. Face slice: %1 points.</source><translation>绿色在三维贴合容差内，红色超出容差。当前面共 %1 个点。</translation></message>
+    <message><source>Green within 3D fit tolerance, red outside. Face slice: %1 points.</source><translation>绿→黄（三维贴合容差内），橙→红（超出容差）。当前面共 %1 个点。</translation></message>
     <message><source>Viewing side: %1.</source><translation>当前侧面：%1。</translation></message>
     <message><source>Local fit (initial → current, %1 fixed points)
 RMSE %2 → %3 | Within tolerance %4% → %5%</source><translation>当前视图贴合（初始 → 当前，固定样本 %1 点）
 RMSE %2 → %3 | 贴合率 %4% → %5%</translation></message>
     <message><source>Distance tolerance (scene units):</source><translation>距离容差（场景坐标单位）：</translation></message>
-    <message><source>Point colors: green within tolerance, red outside tolerance</source><translation>点云颜色：绿色在容差内，红色超出容差</translation></message>
+    <message><source>Point colors: green within tolerance, red outside tolerance</source><translation>点云颜色：绿→黄（容差内），橙→红（超出容差）</translation></message>
     <message><source>Load a model and point cloud to evaluate.</source><translation>加载模型和点云后显示统计。</translation></message>
     <message><source>Surface fit: points within the distance tolerance. Outside/inside: points farther from the actual model surface. The same tolerance is used while adjusting the model. Percentages use a fixed point sample and are not parameter accuracy.</source><translation>表面贴合：距模型实际表面不超过容差的点。外侧/内侧：超出容差且位于模型实体外/内的点。微调过程中容差保持固定。百分比基于固定点样本，不表示参数预测准确率。</translation></message>
     <message><source>Initial values use the model before fine tuning and remain fixed while editing. Changing tolerance recalculates both initial and current values with the same point sample. Loading a point cloud or a model, changing primitive type, or applying a new prediction starts a new comparison. Surface fit: points within the distance tolerance. Outside/inside describe the current model. These percentages are not parameter accuracy.</source><translation>初始值取自微调前的模型，编辑时保持该模型和位置不变作为基准。修改容差会用同一批点重新计算初始值和当前值。加载点云或模型、切换基元或应用新的预测后重新开始比较。表面贴合：距模型表面不超过容差的点。外侧/内侧描述当前模型。以上百分比不表示参数预测准确率。</translation></message>

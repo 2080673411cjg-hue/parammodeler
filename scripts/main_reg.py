@@ -540,21 +540,32 @@ def aux_vector_for_bbox(aux_values: np.ndarray, aux_names: List[str], bbox_size:
     return aux_vector(record, aux_names)
 
 LHOUSE_ROBUST_BBOX_MODE = "lhouse_xy_quantile_005_995_v1"
+BBOX_RESIDUAL_ROBUST_BBOX_MODE = "xy_quantile_005_995_v1"
+BBOX_RESIDUAL_CLASSES = (
+    "FlatRoofHouse",
+    "PyramidalRoofHouse",
+    "FlatTopHipRoofHouse",
+    "RecessedRoofHouse",
+)
 
 
 def validate_canonical_bbox_mode(mode, class_name, canonical_align, lhouse_canonical, aux_units):
     class_name = canonical_class_name(class_name)
-    if mode not in ("full", LHOUSE_ROBUST_BBOX_MODE):
+    if mode not in ("full", LHOUSE_ROBUST_BBOX_MODE, BBOX_RESIDUAL_ROBUST_BBOX_MODE):
         raise ValueError(f"Unsupported canonical bbox mode: {mode}")
-    if mode != "full" and (class_name != "LShapedHouse" or not canonical_align
-                            or not lhouse_canonical or aux_units != "physical"):
+    if mode == LHOUSE_ROBUST_BBOX_MODE and (class_name != "LShapedHouse" or not canonical_align
+                                            or not lhouse_canonical or aux_units != "physical"):
         raise ValueError("Robust bbox requires canonical LHouse with physical auxiliary units")
+    if mode == BBOX_RESIDUAL_ROBUST_BBOX_MODE and (
+        class_name not in BBOX_RESIDUAL_CLASSES or not canonical_align or aux_units != "physical"
+    ):
+        raise ValueError("Robust physical bbox requires a bbox_residual class with canonical alignment and physical auxiliary units")
 
 
 def physical_bbox_size(points: np.ndarray, input_coordinates: str, scale=None, bbox_mode="full") -> np.ndarray:
     """Convert a canonical point span to scene units before deriving auxiliary features."""
     span = np.ptp(points, axis=0).astype(np.float32)
-    if bbox_mode == LHOUSE_ROBUST_BBOX_MODE:
+    if bbox_mode in (LHOUSE_ROBUST_BBOX_MODE, BBOX_RESIDUAL_ROBUST_BBOX_MODE):
         bounds = np.quantile(points[:, :2], [0.005, 0.995], axis=0)
         span[:2] = bounds[1] - bounds[0]
     elif bbox_mode != "full":
@@ -676,6 +687,40 @@ def find_metadata_record(records: List[dict], data_root: str, input_path: str):
 # Dataset
 # ============================================================================
 
+def apply_airborne_wall_dropout(points: np.ndarray, normals: Optional[np.ndarray] = None,
+                                rng=None, keep_ratio_range=(0.10, 0.30)):
+    """Simulate airborne LiDAR wall sparsity while preserving roof and footing bands."""
+    if len(points) < 64:
+        return points, normals
+    z = points[:, 2]
+    z_min = float(z.min())
+    z_max = float(z.max())
+    z_span = z_max - z_min
+    if z_span <= 1e-6:
+        return points, normals
+    rel_z = (z - z_min) / z_span
+    band_mask = (rel_z > 0.04) & (rel_z < 0.58)
+    if normals is not None and len(normals) == len(points):
+        wall_mask = band_mask & (np.abs(normals[:, 2]) < 0.45)
+    else:
+        wall_mask = band_mask
+    wall_idx = np.flatnonzero(wall_mask)
+    if len(wall_idx) < 16:
+        return points, normals
+    if rng is None:
+        rng = np.random
+    keep_ratio = float(rng.uniform(keep_ratio_range[0], keep_ratio_range[1]))
+    keep_count = max(1, int(round(len(wall_idx) * keep_ratio)))
+    kept_wall = rng.choice(wall_idx, size=keep_count, replace=False)
+    keep_mask = ~wall_mask
+    keep_mask[kept_wall] = True
+    if int(keep_mask.sum()) < 128:
+        return points, normals
+    out_points = points[keep_mask]
+    out_normals = normals[keep_mask] if normals is not None else None
+    return out_points, out_normals
+
+
 class ParamRegressionDataset(Dataset):
     def __init__(self, data_root, metadata_path, class_name, split,
                  targets, num_points, train=False, normalize=True,
@@ -683,7 +728,8 @@ class ParamRegressionDataset(Dataset):
                  use_normals=False, geom_aux_targets=None, target_mode="raw",
                  canonical_align=False, orientation_source="metadata", lhouse_canonical=False,
                  canonical_aux_units="legacy", canonical_bbox_mode="full", cache_points=True,
-                 normal_workers=0, normal_backend="numpy", normal_threads=4):
+                 normal_workers=0, normal_backend="numpy", normal_threads=4,
+                 wall_dropout_prob=0.0):
         class_name = canonical_class_name(class_name)
         self.data_root = Path(data_root)
         self.metadata_path = Path(metadata_path)
@@ -704,6 +750,7 @@ class ParamRegressionDataset(Dataset):
         self.canonical_aux_units = canonical_aux_units
         self.canonical_bbox_mode = canonical_bbox_mode
         self.cache_points = bool(cache_points)
+        self.wall_dropout_prob = float(wall_dropout_prob)
         self._points_cache: Dict[str, np.ndarray] = {}
         if canonical_aux_units not in ("legacy", "physical"):
             raise ValueError(f"Unsupported canonical auxiliary units: {canonical_aux_units}")
@@ -816,6 +863,8 @@ class ParamRegressionDataset(Dataset):
         if points is None:
             points = self._prepare_points(path, theta)
         normals = self._normals_cache.get(str(path)) if self.use_normals else None
+        if self.train and self.wall_dropout_prob > 0 and np.random.rand() < self.wall_dropout_prob:
+            points, normals = apply_airborne_wall_dropout(points, normals, np.random)
         points = sample_points(points, self.num_points, self.train,
                                self.jitter_sigma, self.random_rotate, normals)
         geom = self.geom_values[index] if self.geom_aux_targets else np.zeros((0,), dtype=np.float32)
@@ -1322,7 +1371,10 @@ def save_config(log_dir, args, targets, mean, std, aux_names, aux_mean, aux_std,
         "canonical_align": getattr(args, "canonical_align", False),
         "lhouse_canonical": getattr(args, "lhouse_canonical", False),
         "canonical_aux_units": getattr(args, "canonical_aux_units", "legacy"),
-        "canonical_bbox_mode": (LHOUSE_ROBUST_BBOX_MODE if getattr(args, "lhouse_robust_bbox", False) else "full"),
+        "canonical_bbox_mode": (LHOUSE_ROBUST_BBOX_MODE if getattr(args, "lhouse_robust_bbox", False)
+                                else BBOX_RESIDUAL_ROBUST_BBOX_MODE if getattr(args, "robust_physical_bbox", False)
+                                else "full"),
+        "wall_dropout_prob": float(getattr(args, "wall_dropout_prob", 0.0)),
         "canonical_frame_version": ("lhouse_full_yaw_v1" if getattr(args, "lhouse_canonical", False)
                                     else "metadata_yaw_v1" if getattr(args, "canonical_align", False) else None),
         "aux_names": aux_names,
@@ -1502,7 +1554,10 @@ def train(args):
     profile_weight = getattr(args, "tower_profile_loss_weight", 0.0)
     validate_tower_profile(args.class_name, targets, target_mode, profile_weight)
     scale_balanced = getattr(args, "truncated_scale_balanced", False)
-    bbox_mode = LHOUSE_ROBUST_BBOX_MODE if args.lhouse_robust_bbox else "full"
+    bbox_mode = (LHOUSE_ROBUST_BBOX_MODE if args.lhouse_robust_bbox
+                 else BBOX_RESIDUAL_ROBUST_BBOX_MODE if getattr(args, "robust_physical_bbox", False)
+                 else "full")
+    wall_dropout_prob = float(getattr(args, "wall_dropout_prob", 0.0))
     aux_names = [] if args.no_aux else args.aux_features
 
     if args.backbone == "ptv3" and device.type != "cuda":
@@ -1525,6 +1580,7 @@ def train(args):
         canonical_bbox_mode=bbox_mode,
         cache_points=getattr(args, "cache_points", True),
         normal_workers=getattr(args, "normal_workers", 0),
+        wall_dropout_prob=wall_dropout_prob,
         **normal_kwargs(args),
     )
     val_split = "val"
@@ -1740,6 +1796,7 @@ def train(args):
                     "lhouse_canonical": args.lhouse_canonical,
                     "canonical_aux_units": args.canonical_aux_units,
                     "canonical_bbox_mode": bbox_mode,
+                    "wall_dropout_prob": wall_dropout_prob,
                     "canonical_frame_version": ("lhouse_full_yaw_v1" if args.lhouse_canonical
                                                 else "metadata_yaw_v1" if args.canonical_align else None),
                     "aux_names": aux_names,
@@ -2181,6 +2238,10 @@ def parse_args():
                         help="Training auxiliary bbox units; test/predict use the saved checkpoint setting")
     parser.add_argument("--lhouse_robust_bbox", action="store_true",
                         help="LHouse-only XY 0.005/0.995 bbox quantiles; checkpoint controls test/predict, Z stays full-span")
+    parser.add_argument("--robust_physical_bbox", action="store_true",
+                        help="Use XY 0.005/0.995 quantile bbox for bbox_residual classes with physical auxiliary units.")
+    parser.add_argument("--wall_dropout_prob", type=float, default=0.0,
+                        help="Online training augmentation probability for airborne lower-wall sparsity (default: 0.0).")
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--backbone", choices=["ptv3"], default="ptv3")
@@ -2242,6 +2303,16 @@ def parse_args():
                 raise SystemExit(str(exc)) from exc
             if args.lhouse_corner_loss_weight != 0:
                 raise SystemExit("Run the robust-bbox comparison without LHouse corner loss")
+        if args.robust_physical_bbox:
+            if args.lhouse_robust_bbox:
+                raise SystemExit("Do not combine --robust_physical_bbox with --lhouse_robust_bbox")
+            try:
+                validate_canonical_bbox_mode(BBOX_RESIDUAL_ROBUST_BBOX_MODE, args.class_name,
+                                             args.canonical_align, args.lhouse_canonical, args.canonical_aux_units)
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from exc
+        if not np.isfinite(args.wall_dropout_prob) or not (0.0 <= args.wall_dropout_prob < 1.0):
+            raise SystemExit("--wall_dropout_prob must be in [0.0, 1.0)")
         if not np.isfinite(args.lhouse_corner_loss_weight) or args.lhouse_corner_loss_weight < 0:
             raise SystemExit("--lhouse_corner_loss_weight must be finite and non-negative")
         if args.lhouse_corner_loss_weight > 0:

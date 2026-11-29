@@ -80,7 +80,6 @@ enum class PointNetBackend
   PointNet,
   PointNet2,
   PointNeXt,
-  PCT,
   PTv3
 };
 

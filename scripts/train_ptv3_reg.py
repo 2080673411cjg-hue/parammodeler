@@ -160,6 +160,12 @@ def commands(args, recipe):
             train += ["--lhouse_robust_bbox"]
         if getattr(args, "lhouse_corner_loss_weight", 0.0) > 0:
             train += ["--lhouse_corner_loss_weight", str(args.lhouse_corner_loss_weight)]
+    if getattr(args, "bbox_residual_physical_aux", False) and name in (
+        "FlatRoofHouse", "PyramidalRoofHouse", "FlatTopHipRoofHouse", "RecessedRoofHouse"
+    ):
+        train += ["--canonical_aux_units", "physical", "--robust_physical_bbox"]
+    if getattr(args, "wall_dropout_prob", 0.0) > 0:
+        train += ["--wall_dropout_prob", str(args.wall_dropout_prob)]
     if name == "RecessedRoofHouse" and getattr(args, "indented_symmetry_180", False):
         train += ["--indented_symmetry_180"]
     if name == "ShortRidgeHipRoofHouse" and getattr(args, "asym_ridge_symmetry_180", False):
@@ -194,7 +200,9 @@ def format_duration(seconds):
 
 def needs_geometry_test(args, recipe):
     return ((args.lhouse_canonical and recipe[0] == "LShapedHouse")
-            or (args.truncated_scale_balanced and recipe[0] == "FlatTopHipRoofHouse"))
+            or (args.truncated_scale_balanced and recipe[0] == "FlatTopHipRoofHouse")
+            or (getattr(args, "bbox_residual_physical_aux", False)
+                and recipe[0] in ("FlatRoofHouse", "PyramidalRoofHouse", "FlatTopHipRoofHouse", "RecessedRoofHouse")))
 
 
 def main():
@@ -234,6 +242,10 @@ def main():
                         help="Enable internal XY minimum-area bounding box alignment for unaligned classes (LShapedHouse, AngledGableHouse).")
     parser.add_argument("--lhouse_robust_bbox", action="store_true",
                         help="Independent LHouse XY-quantile auxiliary-feature experiment; requires --lhouse_canonical.")
+    parser.add_argument("--bbox_residual_physical_aux", action=argparse.BooleanOptionalAction, default=False,
+                        help="Unify Flat/Pyramidal/FlatTopHip/RecessedRoofHouse onto physical auxiliary units with 0.5%-99.5% XY robust bbox.")
+    parser.add_argument("--wall_dropout_prob", type=float, default=0.0,
+                        help="Online training augmentation probability for airborne lower-wall sparsity (default: 0.0).")
     parser.add_argument("--truncated_scale_balanced", action="store_true",
                         help="Apply relative-dimension loss and scale-balanced selection to TruncatedPyramidRoof only.")
     parser.add_argument("--indented_symmetry_180", action="store_true",
@@ -266,6 +278,10 @@ def main():
         parser.error("--lhouse_corner_loss_weight requires --lhouse_canonical")
     if args.lhouse_robust_bbox and (not args.lhouse_canonical or args.lhouse_corner_loss_weight != 0):
         parser.error("--lhouse_robust_bbox requires --lhouse_canonical and no corner loss")
+    if args.bbox_residual_physical_aux and not args.canonical_align:
+        parser.error("--bbox_residual_physical_aux requires --canonical_align")
+    if not math.isfinite(args.wall_dropout_prob) or not (0.0 <= args.wall_dropout_prob < 1.0):
+        parser.error("--wall_dropout_prob must be in [0.0, 1.0)")
     if args.asym_ridge_symmetry_180 and not any(r[0] == "ShortRidgeHipRoofHouse" for r in selected):
         parser.error("--asym_ridge_symmetry_180 requires AsymmetricGableHouse in --classes")
     if args.gabled_ridge_symmetry_180 and not any(r[0] == "GableRoofHouse" for r in selected):

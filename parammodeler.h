@@ -20,6 +20,7 @@
 
 #include "qgisplugin.h"
 #include <QObject>
+#include <QPointer>
 #include <QTranslator>
 
 class QAction;
@@ -56,7 +57,7 @@ class ParamModeler : public QObject, public QgisPlugin
   private:
     QgisInterface *mIface;        //!< QGIS 接口
     QAction *mAction;             //!< 插件按钮
-    ParamModelerDock *mDock;      //!< Dock 面板
+    QPointer<ParamModelerDock> mDock; //!< Dock 面板
     QTranslator mTranslator;
 };
 

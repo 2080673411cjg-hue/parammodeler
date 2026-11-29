@@ -66,6 +66,32 @@ def drop_bottom_face(points: np.ndarray, height: float = 0.015) -> np.ndarray:
     return kept if len(kept) >= 16 else points
 
 
+def thin_lower_walls(points: np.ndarray, prob: float = 0.18,
+                     keep_ratio_range: tuple[float, float] = (0.10, 0.30)) -> np.ndarray:
+    """Simulate airborne LiDAR wall sparsity while keeping footing and upper roof bands."""
+    if len(points) < 64 or prob <= 0 or np.random.rand() >= prob:
+        return points
+    z = points[:, 2]
+    z_min = float(z.min())
+    z_max = float(z.max())
+    z_span = z_max - z_min
+    if z_span <= 1e-6:
+        return points
+    rel_z = (z - z_min) / z_span
+    wall_mask = (rel_z > 0.04) & (rel_z < 0.58)
+    wall_idx = np.flatnonzero(wall_mask)
+    if len(wall_idx) < 16:
+        return points
+    keep_ratio = float(np.random.uniform(keep_ratio_range[0], keep_ratio_range[1]))
+    keep_count = max(1, int(round(len(wall_idx) * keep_ratio)))
+    kept_wall = np.random.choice(wall_idx, size=keep_count, replace=False)
+    keep_mask = ~wall_mask
+    keep_mask[kept_wall] = True
+    if int(keep_mask.sum()) < 128:
+        return points
+    return points[keep_mask].astype(np.float32)
+
+
 # ====================================================================
 # 孔洞（模拟纹理不足/匹配失败导致的局部缺失）
 
@@ -176,6 +202,9 @@ def augment_points(points: np.ndarray, args) -> np.ndarray:
     if args.drop_bottom:
         pts = drop_bottom_face(pts, args.bottom_height)
 
+    if getattr(args, "wall_dropout", False) and getattr(args, "wall_dropout_prob", 0.0) > 0:
+        pts = thin_lower_walls(pts, args.wall_dropout_prob)
+
     if args.holes:
         pts = add_holes(pts, args.hole_prob, args.max_holes, args.hole_radius)
 
@@ -221,6 +250,8 @@ def copy_metadata(input_root: Path, output_root: Path, args):
         "seed": args.seed,
         "drop_bottom": args.drop_bottom,
         "bottom_height": args.bottom_height,
+        "wall_dropout": getattr(args, "wall_dropout", False),
+        "wall_dropout_prob": getattr(args, "wall_dropout_prob", 0.18),
         "noise": args.noise,
         "noise_sigma": args.noise_sigma,
         "outliers": args.outliers,
@@ -341,6 +372,8 @@ def parse_args():
 
     parser.add_argument("--drop_bottom", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--bottom_height", type=float, default=0.015)
+    parser.add_argument("--wall_dropout", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--wall_dropout_prob", type=float, default=0.18)
 
     parser.add_argument("--holes", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--hole_prob", type=float, default=0.15,

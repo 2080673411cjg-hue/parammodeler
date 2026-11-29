@@ -66,12 +66,9 @@ void ParamModelerDock::onOpenPointCloudEstimateDialog()
   processTitle->setStyleSheet( QStringLiteral( "font-weight: bold; margin-top: 8px;" ) );
   auto *modelLayout = new QHBoxLayout();
   auto *modelLabel = new QLabel( tr( "Model:" ), &dialog );
-  auto *comboModel = new QComboBox( &dialog );
-  comboModel->addItem( QStringLiteral( "PTv3" ) );
-  comboModel->addItem( QStringLiteral( "PCT" ) );
-  comboModel->setFixedWidth( 160 );
+  auto *modelValueLabel = new QLabel( QStringLiteral( "PTv3" ), &dialog );
   modelLayout->addWidget( modelLabel );
-  modelLayout->addWidget( comboModel );
+  modelLayout->addWidget( modelValueLabel );
 
   auto *btnSettings = new QPushButton( tr( "⚙" ), &dialog );
   btnSettings->setFixedSize( 28, 28 );
@@ -209,7 +206,6 @@ void ParamModelerDock::onOpenPointCloudEstimateDialog()
     dialog.busy = busy;
     btnLoad->setEnabled( !busy );
     btnSettings->setEnabled( !busy );
-    comboModel->setEnabled( !busy );
     candidatePanel->setEnabled( !busy );
     chkGeometryCorrection->setEnabled( !busy );
     spinGeometryStrength->setEnabled( !busy && chkGeometryCorrection->isChecked() );
@@ -320,18 +316,8 @@ void ParamModelerDock::onOpenPointCloudEstimateDialog()
   } );
 
   auto selectedBackend = [&]() {
-    const QString modelName = comboModel->currentText();
-    if ( modelName == QStringLiteral( "PTv3" ) )
-      return PointNetBackend::PTv3;
-    return PointNetBackend::PCT;
+    return PointNetBackend::PTv3;
   };
-
-  connect( comboModel, QOverload<int>::of( &QComboBox::currentIndexChanged ), &dialog, [&] {
-    clearCandidates();
-    clearEstimate();
-    resultLabel->setText( tr( "Result: -" ) );
-    setBusy( false );
-  } );
 
   const auto shouldCancel = [&]() { return cancelRequested; };
   const auto continueOperation = [&]() {
@@ -620,7 +606,7 @@ void ParamModelerDock::onOpenPointCloudEstimateDialog()
   if ( inputReady && !m_evaluationInferenceInfo.isEmpty()
        && m_evaluationInput == QFileInfo( m_inputDataPath ).absoluteFilePath()
        && m_evaluationPrimitive == primitiveType()
-       && m_evaluationModel == comboModel->currentText() )
+       && m_evaluationModel == QStringLiteral( "PTv3" ) )
   {
     resultLabel->setText( tr( "Last result: %1" ).arg( ParamModelerPrimitiveNames::display( m_evaluationPrimitive ) ) );
     modelInfo->setText( m_evaluationInferenceInfo );

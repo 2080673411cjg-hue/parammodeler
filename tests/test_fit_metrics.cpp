@@ -62,14 +62,18 @@ int main()
   // Display coloring uses the full cloud, including points outside the statistics sample.
   const QVector<QVector3D> displayPoints { initialPoints[1], initialPoints[2], { .2f, .2f, .375f } };
   QVector<bool> surfaceFit;
-  evaluate( initialMesh, initialPoints, initialPose, .125, displayPoints, &surfaceFit );
+  QVector<int> fitBuckets;
+  evaluate( initialMesh, initialPoints, initialPose, .125, displayPoints, &surfaceFit, &fitBuckets );
   assert( ( surfaceFit == QVector<bool>{ true, false, false } ) );
-  evaluate( initialMesh, initialPoints, adjustedPose, .125, displayPoints, &surfaceFit );
+  assert( ( fitBuckets == QVector<int>{ 3, 7, 7 } ) );
+  evaluate( initialMesh, initialPoints, adjustedPose, .125, displayPoints, &surfaceFit, &fitBuckets );
   assert( ( surfaceFit == QVector<bool>{ true, true, false } ) );
-  evaluate( initialMesh, initialPoints, adjustedPose, .25, displayPoints, &surfaceFit );
+  assert( ( fitBuckets == QVector<int>{ 0, 3, 7 } ) );
+  evaluate( initialMesh, initialPoints, adjustedPose, .25, displayPoints, &surfaceFit, &fitBuckets );
   assert( ( surfaceFit == QVector<bool>{ true, true, true } ) );
-  evaluate( MeshData(), initialPoints, adjustedPose, .25, displayPoints, &surfaceFit );
-  assert( surfaceFit.isEmpty() );
+  assert( ( fitBuckets == QVector<int>{ 0, 2, 3 } ) );
+  evaluate( MeshData(), initialPoints, adjustedPose, .25, displayPoints, &surfaceFit, &fitBuckets );
+  assert( surfaceFit.isEmpty() && fitBuckets.isEmpty() );
   initialMesh.vertices[0].setZ( 10 );
   initialPoints[0].setZ( 10 );
   initialPose.translate( 0, 0, 10 );
@@ -139,4 +143,25 @@ int main()
   box.indices.resize( box.indices.size() - 6 );
   assert( !evaluate( box, classified, identity, .125 ).solidAvailable );
   std::cout << "Fit categories PASS: tolerance, pose, reversed normals, finite counts, open-mesh fallback\n";
+
+  // Verify single-parameter simulated annealing energy and quantization helpers.
+  assert( quantizeAnnealingValue( 10.236, 5.0, 15.0, 0.01 ) == 10.24 );
+  assert( quantizeAnnealingValue( 3.0, 5.0, 15.0, 0.01 ) == 5.0 );
+  Metrics betterFit, worseFit;
+  betterFit.count = 100;
+  betterFit.rmse = 0.04;
+  betterFit.surfaceCount = 92;
+  worseFit.count = 100;
+  worseFit.rmse = 0.15;
+  worseFit.surfaceCount = 60;
+  for ( AnnealingObjective obj : { AnnealingObjective::HybridRmseAndFit,
+                                   AnnealingObjective::MinimizeRmse,
+                                   AnnealingObjective::MaximizeSurfaceFit } )
+  {
+    assert( annealingEnergy( betterFit, 0.10, obj ) < annealingEnergy( worseFit, 0.10, obj ) );
+  }
+  assert( std::abs( cauchyAnnealingDelta( 0.5, 0.5, 2.0 ) ) < 1e-6 );
+  assert( cauchyAnnealingDelta( 0.9, 0.5, 2.0 ) > 0.0 );
+  assert( cauchyAnnealingDelta( 0.1, 0.5, 2.0 ) < 0.0 );
+  std::cout << "Simulated annealing helpers PASS\n";
 }

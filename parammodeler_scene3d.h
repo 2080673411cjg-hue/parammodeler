@@ -49,8 +49,10 @@ public:
 
   static void clearRealtimePreviewMesh( QgisInterface *iface );
   static void setFitMetricText( QgisInterface *iface, const QString &text );
+  static constexpr int kFitGradientStopCount = 8;
   static QColor pointCloudFitColor( bool withinTolerance );
-  static void setPointCloudFitColors( QgsMapLayer *cloudLayer, const QVector<bool> &surfaceFit = {} );
+  static QColor pointCloudFitGradientColor( int bucket );
+  static void setPointCloudFitColors( QgsMapLayer *cloudLayer, const QVector<int> &fitBuckets = {} );
 
   static void clearAll3DEntities( QgisInterface *iface );
 

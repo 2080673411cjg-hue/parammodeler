@@ -848,8 +848,12 @@ QgsVectorLayer *makePointCloudLayer( const QString &layerName,
 
   using Rule = QgsRuleBased3DRenderer::Rule;
   auto *rules = new Rule( nullptr );
-  rules->appendChild( new Rule( pointCloudSymbol( ParamModelerScene3D::pointCloudFitColor( true ) ), QStringLiteral( "\"surface_fit\" = 1" ) ) );
-  rules->appendChild( new Rule( pointCloudSymbol( ParamModelerScene3D::pointCloudFitColor( false ) ), QStringLiteral( "\"surface_fit\" = 0" ) ) );
+  for ( int b = 0; b < ParamModelerScene3D::kFitGradientStopCount; ++b )
+  {
+    rules->appendChild( new Rule(
+      pointCloudSymbol( ParamModelerScene3D::pointCloudFitGradientColor( b ) ),
+      QStringLiteral( "\"surface_fit\" = %1" ).arg( b ) ) );
+  }
   rules->appendChild( new Rule( pointCloudSymbol( QColor( 0, 210, 220 ) ), QStringLiteral( "\"surface_fit\" IS NULL" ) ) );
   vl->setRenderer3D( new QgsRuleBased3DRenderer( rules ) );
 
@@ -1375,21 +1379,25 @@ bool ParamModelerScene3D::updateRealtimePreviewMesh( QgisInterface *iface,
 
 void ParamModelerScene3D::setFitMetricText( QgisInterface *iface, const QString &text )
 {
-  if ( !iface ) return;
+  if ( !iface || sRealtimePreviewMeshes.isEmpty() ) return;
   for ( Qgs3DMapCanvas *canvas : iface->mapCanvases3D() )
   {
-    if ( !canvas || !canvas->scene() || !canvas->engine() ) continue;
+    if ( !canvas || !canvas->scene() || !canvas->engine() || !canvas->engine()->frameGraph() ) continue;
     auto it = sRealtimePreviewMeshes.find( canvas->scene() );
-    if ( it == sRealtimePreviewMeshes.end() ) continue;
+    if ( it == sRealtimePreviewMeshes.end() || !it->root ) continue;
     it->fitText = text;
     if ( !it->fitOverlay && !text.isEmpty() )
     {
       auto *root = canvas->engine()->frameGraph()->rubberBandsRootEntity();
+      if ( !root ) continue;
       it->fitOverlay = std::make_shared<ParamModelerFitOverlay>( root );
-      const auto resize = [canvas]() {
-        auto state = sRealtimePreviewMeshes.find( canvas->scene() );
+      const QPointer<Qgs3DMapCanvas> safeCanvas( canvas );
+      const QPointer<Qgs3DMapScene> safeScene( canvas->scene() );
+      const auto resize = [safeCanvas, safeScene]() {
+        if ( !safeCanvas || !safeScene ) return;
+        auto state = sRealtimePreviewMeshes.find( safeScene.data() );
         if ( state != sRealtimePreviewMeshes.end() && state->fitOverlay )
-          state->fitOverlay->update( canvas->size(), state->fitText, canvas->devicePixelRatio() );
+          state->fitOverlay->update( safeCanvas->size(), state->fitText, safeCanvas->devicePixelRatio() );
       };
       QObject::connect( canvas, &QWindow::widthChanged, it->root.data(), resize );
       QObject::connect( canvas, &QWindow::heightChanged, it->root.data(), resize );
@@ -1400,10 +1408,29 @@ void ParamModelerScene3D::setFitMetricText( QgisInterface *iface, const QString 
 
 QColor ParamModelerScene3D::pointCloudFitColor( bool withinTolerance )
 {
-  return withinTolerance ? QColor( 30, 230, 35 ) : QColor( 179, 30, 60 );
+  return withinTolerance ? pointCloudFitGradientColor( 0 ) : pointCloudFitGradientColor( kFitGradientStopCount - 1 );
 }
 
-void ParamModelerScene3D::setPointCloudFitColors( QgsMapLayer *cloudLayer, const QVector<bool> &surfaceFit )
+QColor ParamModelerScene3D::pointCloudFitGradientColor( int bucket )
+{
+  // 8-stop smooth gradient from bright emerald green (0 error) -> lime -> yellow -> orange -> crimson red (>= 2x tolerance).
+  // Stops 0..3 represent points within tolerance (0%..100% of tolerance);
+  // Stops 4..7 represent points outside tolerance (100%..200%+ of tolerance).
+  static const QColor kStops[kFitGradientStopCount] = {
+    QColor(  16, 210,  45 ), // 0: [0.00, 0.25] tol — deep emerald green
+    QColor(  95, 220,  35 ), // 1: (0.25, 0.50] tol — bright green
+    QColor( 175, 220,  25 ), // 2: (0.50, 0.75] tol — yellow-green
+    QColor( 240, 200,  20 ), // 3: (0.75, 1.00] tol — warm yellow (at tolerance boundary)
+    QColor( 250, 150,  20 ), // 4: (1.00, 1.25] tol — amber orange
+    QColor( 240, 100,  25 ), // 5: (1.25, 1.50] tol — orange-red
+    QColor( 215,  50,  40 ), // 6: (1.50, 1.75] tol — bright red
+    QColor( 175,  20,  55 ), // 7: > 1.75 tol       — deep crimson red
+  };
+  const int clamped = std::clamp( bucket, 0, kFitGradientStopCount - 1 );
+  return kStops[clamped];
+}
+
+void ParamModelerScene3D::setPointCloudFitColors( QgsMapLayer *cloudLayer, const QVector<int> &fitBuckets )
 {
   auto *layer = qobject_cast<QgsVectorLayer *>( cloudLayer );
   if ( !layer ) return;
@@ -1420,7 +1447,7 @@ void ParamModelerScene3D::setPointCloudFitColors( QgsMapLayer *cloudLayer, const
   while ( features.nextFeature( feature ) )
   {
     const int index = feature.attribute( indexField ).toInt();
-    const QVariant value = index >= 0 && index < surfaceFit.size() ? QVariant( int( surfaceFit[index] ) ) : QVariant();
+    const QVariant value = index >= 0 && index < fitBuckets.size() ? QVariant( fitBuckets[index] ) : QVariant();
     if ( feature.attribute( fitField ) != value )
       changes[feature.id()].insert( fitField, value );
   }
@@ -1431,22 +1458,17 @@ void ParamModelerScene3D::setPointCloudFitColors( QgsMapLayer *cloudLayer, const
 
 void ParamModelerScene3D::clearRealtimePreviewMesh( QgisInterface *iface )
 {
-  if ( !iface )
-    return;
-
-  const QList<Qgs3DMapCanvas *> canvases = iface->mapCanvases3D();
-  for ( Qgs3DMapCanvas *canvas : canvases )
+  Q_UNUSED( iface );
+  const auto states = sRealtimePreviewMeshes.values();
+  sRealtimePreviewMeshes.clear();
+  for ( const RealtimePreviewState &state : states )
   {
-    if ( !canvas || !canvas->scene() )
-      continue;
-
-    Qgs3DMapScene *scene = canvas->scene();
-    RealtimePreviewState state = sRealtimePreviewMeshes.take( scene );
     if ( state.root )
-      delete state.root;
+      delete state.root.data();
   }
 
-  removeLayerByName( REALTIME_ANCHOR_LAYER_NAME );
+  if ( QgsProject::instance() )
+    removeLayerByName( REALTIME_ANCHOR_LAYER_NAME );
 }
 
 void ParamModelerScene3D::clearAll3DEntities( QgisInterface *iface )

@@ -238,13 +238,33 @@ inline Eigen::Vector3d vector( const QVector3D &point )
   return Eigen::Vector3d( point.x(), point.y(), point.z() );
 }
 
+constexpr int kGradientBucketCount = 8;
+
+inline int distanceGradientBucket( double distance, double tolerance )
+{
+  if ( !std::isfinite( distance ) || !( tolerance > 0.0 ) || !std::isfinite( tolerance ) )
+    return 0;
+  // Map [0, 2 * tolerance] across 8 gradient stops:
+  // buckets 0..3 are within tolerance (<= tolerance),
+  // buckets 4..7 are outside tolerance (> tolerance).
+  if ( distance <= tolerance )
+  {
+    const double ratio = std::clamp( distance / tolerance, 0.0, 1.0 );
+    return std::min( 3, static_cast<int>( std::floor( ratio * 4.0 ) ) );
+  }
+  const double excessRatio = std::clamp( ( distance - tolerance ) / tolerance, 0.0, 1.0 );
+  return 4 + std::min( 3, static_cast<int>( std::floor( excessRatio * 4.0 ) ) );
+}
+
 inline Metrics evaluate( const MeshData &mesh, const QVector<QVector3D> &points,
                          const QMatrix4x4 &modelToWorld, double tolerance = -1.0,
                          const QVector<QVector3D> &displayPoints = {},
-                         QVector<bool> *displayFit = nullptr )
+                         QVector<bool> *displayFit = nullptr,
+                         QVector<int> *displayBuckets = nullptr )
 {
   Metrics result;
   if ( displayFit ) displayFit->clear();
+  if ( displayBuckets ) displayBuckets->clear();
   if ( mesh.isEmpty() || points.isEmpty() )
     return result;
 
@@ -276,23 +296,47 @@ inline Metrics evaluate( const MeshData &mesh, const QVector<QVector3D> &points,
   // Eigen's BVH avoids testing every cloud point against every mesh triangle.
   const Eigen::KdBVH<double, 3, Triangle> tree( triangles.begin(), triangles.end() );
   const double toleranceSquared = tolerance * tolerance;
-  if ( displayFit && tolerance >= 0 && std::isfinite( tolerance ) )
+  if ( ( displayFit || displayBuckets ) && tolerance >= 0 && std::isfinite( tolerance ) )
   {
-    // Color only needs a yes/no answer, so stop at the first face within tolerance.
-    struct SurfaceQuery
+    if ( displayBuckets )
     {
-      Eigen::Vector3d point;
-      double limit;
-      bool matched = false;
-      bool intersectVolume( const Eigen::AlignedBox3d &box ) const { return box.squaredExteriorDistance( point ) <= limit; }
-      bool intersectObject( const Triangle &triangle ) { return matched = triangleSquaredDistance( point, triangle ) <= limit; }
-    };
-    displayFit->reserve( displayPoints.size() );
-    for ( const QVector3D &point : displayPoints )
+      if ( displayFit ) displayFit->reserve( displayPoints.size() );
+      displayBuckets->reserve( displayPoints.size() );
+      for ( const QVector3D &point : displayPoints )
+      {
+        PointQuery query { vector( point ) };
+        if ( query.point.allFinite() )
+        {
+          const double squared = Eigen::BVMinimize( tree, query );
+          const double dist = std::sqrt( std::max( 0.0, squared ) );
+          if ( displayFit ) displayFit->append( squared <= toleranceSquared );
+          displayBuckets->append( distanceGradientBucket( dist, tolerance ) );
+        }
+        else
+        {
+          if ( displayFit ) displayFit->append( false );
+          displayBuckets->append( kGradientBucketCount - 1 );
+        }
+      }
+    }
+    else if ( displayFit )
     {
-      SurfaceQuery query { vector( point ), toleranceSquared };
-      if ( query.point.allFinite() ) Eigen::BVIntersect( tree, query );
-      displayFit->append( query.matched );
+      // Color only needs a yes/no answer when gradient buckets are not requested.
+      struct SurfaceQuery
+      {
+        Eigen::Vector3d point;
+        double limit;
+        bool matched = false;
+        bool intersectVolume( const Eigen::AlignedBox3d &box ) const { return box.squaredExteriorDistance( point ) <= limit; }
+        bool intersectObject( const Triangle &triangle ) { return matched = triangleSquaredDistance( point, triangle ) <= limit; }
+      };
+      displayFit->reserve( displayPoints.size() );
+      for ( const QVector3D &point : displayPoints )
+      {
+        SurfaceQuery query { vector( point ), toleranceSquared };
+        if ( query.point.allFinite() ) Eigen::BVIntersect( tree, query );
+        displayFit->append( query.matched );
+      }
     }
   }
   std::vector<double> distances;
@@ -349,6 +393,61 @@ private:
   Metrics m_metrics;
   double m_tolerance = std::numeric_limits<double>::quiet_NaN();
 };
+
+enum class AnnealingObjective
+{
+  MinimizeRmse,
+  MaximizeSurfaceFit,
+  HybridRmseAndFit
+};
+
+enum class AnnealingFixedMode
+{
+  KeepLowerEndFixed = 0,
+  KeepUpperEndFixed = 1,
+  KeepCenterFixed = 2,
+  AutoBestEnd = 3
+};
+
+inline double annealingEnergy( const Metrics &m, double tolerance, AnnealingObjective objective )
+{
+  if ( m.count <= 0 || !std::isfinite( m.rmse ) )
+    return 1e9;
+  const double safeTol = std::max( 1e-4, std::isfinite( tolerance ) && tolerance > 0.0 ? tolerance : 0.10 );
+  const double missRatio = 1.0 - ( m.percentage( m.surfaceCount ) / 100.0 );
+  const double rmseNorm = m.rmse / safeTol;
+  const double p95Norm = std::isfinite( m.p95 ) ? ( m.p95 / safeTol ) : rmseNorm;
+  // Penalize interior points slightly when solid closure is available so the model does not shrink inside the point cloud.
+  const double insidePenalty = m.solidAvailable ? 0.10 * ( m.percentage( m.insideCount ) / 100.0 ) : 0.0;
+  switch ( objective )
+  {
+    case AnnealingObjective::MinimizeRmse:
+      return 0.80 * rmseNorm + 0.20 * p95Norm;
+    case AnnealingObjective::MaximizeSurfaceFit:
+      return missRatio + 0.08 * rmseNorm + insidePenalty;
+    case AnnealingObjective::HybridRmseAndFit:
+    default:
+      return 0.50 * rmseNorm + 0.15 * p95Norm + 0.35 * missRatio + insidePenalty;
+  }
+}
+
+inline double quantizeAnnealingValue( double value, double minVal, double maxVal, double unit )
+{
+  const double clamped = std::clamp( value, minVal, maxVal );
+  if ( !( unit > 0.0 ) || !std::isfinite( unit ) )
+    return clamped;
+  return std::clamp( std::round( clamped / unit ) * unit, minVal, maxVal );
+}
+
+// Fast Simulated Annealing (Cauchy-Lorentz) step perturbation bounded to [-radius, +radius]
+inline double cauchyAnnealingDelta( double u01, double temperatureRatio, double radius )
+{
+  const double clampedU = std::clamp( u01, 1e-4, 1.0 - 1e-4 );
+  const double sign = clampedU >= 0.5 ? 1.0 : -1.0;
+  const double t = std::max( 0.02, temperatureRatio );
+  const double raw = sign * t * ( std::pow( 1.0 + 1.0 / t, std::abs( 2.0 * clampedU - 1.0 ) ) - 1.0 );
+  return std::clamp( raw, -1.0, 1.0 ) * radius;
+}
 }
 
 #endif

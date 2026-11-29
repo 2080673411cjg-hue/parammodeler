@@ -46,6 +46,14 @@ STEM_NAMES = {
     "AngledGableHouse": "twogable",
 }
 
+BBOX_RESIDUAL_V15_CLASSES = frozenset({
+    "FlatRoofHouse",
+    "PyramidalRoofHouse",
+    "FlatTopHipRoofHouse",
+    "RecessedRoofHouse",
+})
+BBOX_RESIDUAL_V15_SUFFIX = "_v15_normals"
+
 app = FastAPI()
 
 
@@ -55,7 +63,12 @@ def regression_log_dir( primitive_type, model_suffix=None ):
     if override and not model_suffix:
         path = Path(override).expanduser()
         return path if path.is_absolute() else PTV3_DIR / path
-    suffix = model_suffix or REG_SUFFIX
+    if model_suffix:
+        suffix = model_suffix
+    elif REG_SUFFIX == "_v14_normals" and primitive_type in BBOX_RESIDUAL_V15_CLASSES:
+        suffix = BBOX_RESIDUAL_V15_SUFFIX
+    else:
+        suffix = REG_SUFFIX
     if not re.fullmatch(r"_[A-Za-z0-9_.-]+", suffix):
         raise ValueError("Invalid model_suffix")
     return PTV3_DIR / "logs" / f"ptv3_reg_{regression_slug(primitive_type, suffix)}{suffix}"

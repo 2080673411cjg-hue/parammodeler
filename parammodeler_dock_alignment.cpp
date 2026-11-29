@@ -3,6 +3,7 @@
 #include "buildmesh.h"
 #include "parammodeler_alignment_geometry.h"
 #include "parammodeler_dlutils.h"
+#include "parammodeler_heightcontrol.h"
 #include "parammodeler_pcdloader.h"
 #include "parammodeler_pick3d.h"
 #include "parammodeler_pick3d_math.h"
@@ -41,8 +42,11 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QProgressBar>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QScopedValueRollback>
+#include <QSpinBox>
 #include <QTemporaryFile>
 #include <QTextStream>
 #include <QTimer>
@@ -1086,7 +1090,8 @@ public:
     return m_faceBaseline->metrics( tolerance );
   }
 
-  void setProjection( const QRectF &outline, QVector<QPointF> fitted = {}, QVector<QPointF> missed = {},
+  void setProjection( const QRectF &outline,
+                      std::array<QVector<QPointF>, ParamModelerScene3D::kFitGradientStopCount> bucketedPoints = {},
                       const QString &roofType = {}, int face = 0, double ridgeFraction = 0.5,
                       double wallFraction = 1.0, int side = -1, double minWallFraction = 1.0, double maxWallFraction = 1.0,
                       const QSizeF &roofTop = QSizeF( 0, 0 ), const QPointF &roofTopPosition = QPointF( 0.5, 0.5 ),
@@ -1129,20 +1134,19 @@ public:
     m_notch = notch;
     m_profile = std::move( profile );
     updateRadiusValue();
-    m_fitted = std::move( fitted );
-    m_missed = std::move( missed );
+    m_bucketedPoints = std::move( bucketedPoints );
     const double pad = std::max( 0.5, 0.15 * std::max( outline.width(), outline.height() ) );
     m_focus = outline.adjusted( -pad, -pad, pad, pad );
     QRectF bounds = m_focus;
-    for ( const auto &points : { &m_fitted, &m_missed } )
-      for ( const auto &point : *points )
+    for ( const auto &points : m_bucketedPoints )
+      for ( const auto &point : points )
         bounds |= QRectF( point.x() - pad, point.y() - pad, 2 * pad, 2 * pad );
     if ( m_profile.measuredRadius )
     {
       // Zoom to the active circle and its measured points, even if they lie outside it.
       double extent = *m_profile.measuredRadius;
-      for ( const auto &points : { &m_fitted, &m_missed } )
-        for ( const auto &point : *points )
+      for ( const auto &points : m_bucketedPoints )
+        for ( const auto &point : points )
           extent = std::max( extent, std::hypot( point.x(), point.y() ) );
       extent *= 1.18;
       m_focus = QRectF( -extent, -extent, 2 * extent, 2 * extent );
@@ -1385,13 +1389,14 @@ protected:
   {
     if ( m_outline.isEmpty() ) return;
     auto drawPoints = [painter]( const QVector<QPointF> &points, const QColor &color ) {
+      if ( points.isEmpty() ) return;
       QPen pen( color, 3, Qt::SolidLine, Qt::RoundCap );
       pen.setCosmetic( true );
       painter->setPen( pen );
       painter->drawPoints( points.constData(), points.size() );
     };
-    drawPoints( m_fitted, ParamModelerScene3D::pointCloudFitColor( true ) );
-    drawPoints( m_missed, ParamModelerScene3D::pointCloudFitColor( false ) );
+    for ( int b = 0; b < ParamModelerScene3D::kFitGradientStopCount; ++b )
+      drawPoints( m_bucketedPoints[b], ParamModelerScene3D::pointCloudFitGradientColor( b ) );
     QPen outline( QColor( 34, 75, 151 ), 1, Qt::DashLine );
     outline.setCosmetic( true );
     painter->setPen( outline );
@@ -1939,8 +1944,7 @@ private:
   ResizeTarget m_hoverTarget = ResizeTarget::Outline;
   QString m_resizeLimit;
   QRectF m_focus;
-  QVector<QPointF> m_fitted;
-  QVector<QPointF> m_missed;
+  std::array<QVector<QPointF>, ParamModelerScene3D::kFitGradientStopCount> m_bucketedPoints;
   QAction *m_undoAction;
   QLabel *m_towerRadiusValue;
   QVector<FaceFitState> m_resizeHistory;
@@ -3136,14 +3140,14 @@ void ParamModelerDock::toggleFineTune3D()
   canvas->requestActivate();
 }
 
-void ParamModelerDock::updateFaceFitView( const QMatrix4x4 &pose, const QVector<bool> &surfaceFit )
+void ParamModelerDock::updateFaceFitView( const QMatrix4x4 &pose, const QVector<int> &fitBuckets )
 {
   if ( !m_faceFitView ) return;
   const QString primitive = primitiveType();
   const auto controls = faceFitControls( primitive, ui );
   const auto type = profileType( primitive );
   const bool usesProfile = type != ProfileType::None;
-  if ( ( !controls[0] && !usesProfile ) || surfaceFit.isEmpty() )
+  if ( ( !controls[0] && !usesProfile ) || fitBuckets.isEmpty() )
   {
     m_faceFitView->setProjection( {} );
     m_faceFitStatus->setText( tr( "Load a supported model and its point cloud to fine-tune in 2D." ) );
@@ -3316,11 +3320,14 @@ void ParamModelerDock::updateFaceFitView( const QMatrix4x4 &pose, const QVector<
                      .arg( initial.percentage( initial.surfaceCount ), 0, 'f', 1 )
                      .arg( current.percentage( current.surfaceCount ), 0, 'f', 1 );
   }
-  QVector<QPointF> fitted, missed;
+  std::array<QVector<QPointF>, ParamModelerScene3D::kFitGradientStopCount> bucketedPoints;
   for ( int i : view.faceIndices() )
   {
     const QVector3D local = worldToModel.map( m_displayFitPoints[i] );
-    ( surfaceFit[i] ? fitted : missed ).append( QPointF( local[horizontalAxis], -local[verticalAxis] ) );
+    const int b = ( i >= 0 && i < fitBuckets.size() )
+      ? std::clamp( fitBuckets[i], 0, ParamModelerScene3D::kFitGradientStopCount - 1 )
+      : ( ParamModelerScene3D::kFitGradientStopCount - 1 );
+    bucketedPoints[b].append( QPointF( local[horizontalAxis], -local[verticalAxis] ) );
   }
   QString status = tr( "Green within 3D fit tolerance, red outside. Face slice: %1 points." ).arg( view.faceIndices().size() );
   if ( towerTop && view.faceIndices().size() < 8 )
@@ -3341,7 +3348,7 @@ void ParamModelerDock::updateFaceFitView( const QMatrix4x4 &pose, const QVector<
   const QRectF outline = usesProfile ? profile.outline.boundingRect()
                                     : QRectF( 0, -verticalSpan, dimensions[horizontalAxis], verticalSpan );
   view.setProjection( outline,
-                      std::move( fitted ), std::move( missed ), state.primitive, face, state.ridgeFraction,
+                      std::move( bucketedPoints ), state.primitive, face, state.ridgeFraction,
                       recessed ? recessFloor / dimensions[2] : state.wallFraction,
                       face != 0 && ( lockedSide >= 0 || !view.faceIndices().isEmpty() ) ? chosenSide : -1,
                       recessed ? floorLimit : ratio ? ratio->minimum() : 1.0,
@@ -3388,6 +3395,780 @@ void ParamModelerDock::showFitEvaluationDetails()
   dialog->show(); // Non-modal: parameters can still be adjusted in the main dock.
 }
 
+namespace
+{
+struct AutoTuneParamEntry
+{
+  QString label;
+  QDoubleSpinBox *spin = nullptr;
+  QVector3D axis{ 0, 0, 0 };
+  bool isRecessDepth = false;
+};
+
+void assignAutoTuneAxis( Ui::ParamModelerDock *ui, AutoTuneParamEntry &entry )
+{
+  QDoubleSpinBox *s = entry.spin;
+  if ( !ui || !s ) return;
+  if ( s == ui->spinBoxCLength || s == ui->spinBoxLTotalLength || s == ui->spinBoxGRLength ||
+       s == ui->spinBoxPRLength || s == ui->spinBoxTPRBottomLength || s == ui->spinBoxHCRLength ||
+       s == ui->spinBoxICLength || s == ui->spinBoxAGHLength || s == ui->spinBoxTGLength1 )
+  {
+    entry.axis = QVector3D( 1, 0, 0 );
+  }
+  else if ( s == ui->spinBoxCWidth || s == ui->spinBoxLTotalWidth || s == ui->spinBoxGRWidth ||
+            s == ui->spinBoxPRWidth || s == ui->spinBoxTPRBottomWidth || s == ui->spinBoxHCRWidth ||
+            s == ui->spinBoxICWidth || s == ui->spinBoxAGHWidth || s == ui->spinBoxTGWidth )
+  {
+    entry.axis = QVector3D( 0, 1, 0 );
+  }
+  else if ( s == ui->spinBoxCHeight || s == ui->spinBoxCylHeight || s == ui->spinBoxLHeight ||
+            s == ui->spinBoxConeCylCylHeight || s == ui->spinBoxGRHeightWall || s == ui->spinBoxPRHeightWall ||
+            s == ui->spinBoxTPRHeightWall || s == ui->spinBoxHCRHeightWall || s == ui->spinBoxICHeight ||
+            s == ui->spinBoxAGHHeightWall || s == ui->spinBoxCylHemiHeight || s == ui->spinBoxFTBodyHeight ||
+            s == ui->spinBoxFTMiddleHeight || s == ui->spinBoxFTConeHeight || s == ui->spinBoxTGHeightWall )
+  {
+    entry.axis = QVector3D( 0, 0, 1 );
+  }
+  else if ( s == ui->spinBoxICInnerHeight )
+  {
+    entry.axis = QVector3D( 0, 0, 1 );
+    entry.isRecessDepth = true;
+  }
+}
+
+QVector<AutoTuneParamEntry> autoTuneParameterEntries( Ui::ParamModelerDock *ui )
+{
+  QVector<AutoTuneParamEntry> entries;
+  if ( !ui || !ui->stackedWidgetParams ) return entries;
+  QWidget *page = ui->stackedWidgetParams->currentWidget();
+  auto *form = page ? qobject_cast<QFormLayout *>( page->layout() ) : nullptr;
+  if ( !form ) return entries;
+
+  for ( int row = 0; row < form->rowCount(); ++row )
+  {
+    QLayoutItem *labelItem = form->itemAt( row, QFormLayout::LabelRole );
+    QLayoutItem *fieldItem = form->itemAt( row, QFormLayout::FieldRole );
+    if ( !labelItem || !fieldItem ) continue;
+    auto *lbl = qobject_cast<QLabel *>( labelItem->widget() );
+    if ( !lbl ) continue;
+    QDoubleSpinBox *spin = qobject_cast<QDoubleSpinBox *>( fieldItem->widget() );
+    if ( !spin && fieldItem->widget() )
+      spin = fieldItem->widget()->findChild<QDoubleSpinBox *>();
+    if ( !spin && fieldItem->layout() )
+    {
+      for ( int i = 0; i < fieldItem->layout()->count(); ++i )
+      {
+        if ( auto *s = qobject_cast<QDoubleSpinBox *>( fieldItem->layout()->itemAt( i )->widget() ) )
+        {
+          spin = s;
+          break;
+        }
+      }
+    }
+    if ( !spin || spin->isReadOnly() || !spin->isEnabled() ) continue;
+    QString text = lbl->text().trimmed();
+    while ( text.endsWith( QLatin1Char( ':' ) ) || text.endsWith( QChar( 0xFF1A ) ) )
+      text.chop( 1 );
+    AutoTuneParamEntry entry{ text, spin, QVector3D( 0, 0, 0 ), false };
+    assignAutoTuneAxis( ui, entry );
+    entries.append( entry );
+  }
+  return entries;
+}
+
+class AnnealingCurveWidget : public QWidget
+{
+public:
+  explicit AnnealingCurveWidget( QWidget *parent = nullptr )
+    : QWidget( parent )
+  {
+    setFixedHeight( 110 );
+    setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Fixed );
+  }
+
+  void clearHistory()
+  {
+    m_candidateRmse.clear();
+    m_bestRmse.clear();
+    update();
+  }
+
+  void appendPoint( double candidateRmse, double bestRmse )
+  {
+    if ( !std::isfinite( candidateRmse ) || !std::isfinite( bestRmse ) ) return;
+    m_candidateRmse.append( candidateRmse );
+    m_bestRmse.append( bestRmse );
+    update();
+  }
+
+protected:
+  void paintEvent( QPaintEvent * ) override
+  {
+    QPainter p( this );
+    p.setRenderHint( QPainter::Antialiasing, true );
+    const QRectF box = rect().adjusted( 1, 1, -1, -1 );
+    p.setPen( QPen( QColor( 216, 224, 234 ), 1 ) );
+    p.setBrush( QColor( 250, 252, 255 ) );
+    p.drawRoundedRect( box, 4, 4 );
+
+    const QRectF plot = box.adjusted( 42, 16, -10, -18 );
+    if ( m_bestRmse.isEmpty() || plot.width() <= 10 || plot.height() <= 10 )
+    {
+      p.setPen( QColor( 140, 150, 165 ) );
+      p.drawText( box, Qt::AlignCenter, QCoreApplication::translate( "ParamModelerDock", "RMSE convergence curve (shown during annealing)" ) );
+      return;
+    }
+
+    double minV = m_bestRmse.first();
+    double maxV = m_candidateRmse.first();
+    for ( double v : m_candidateRmse )
+    {
+      minV = std::min( minV, v );
+      maxV = std::max( maxV, v );
+    }
+    for ( double v : m_bestRmse )
+    {
+      minV = std::min( minV, v );
+      maxV = std::max( maxV, v );
+    }
+    if ( maxV - minV < 1e-4 )
+    {
+      maxV += 0.01;
+      minV = std::max( 0.0, minV - 0.01 );
+    }
+
+    p.setPen( QPen( QColor( 232, 237, 243 ), 1, Qt::DashLine ) );
+    p.drawLine( QPointF( plot.left(), plot.top() ), QPointF( plot.right(), plot.top() ) );
+    p.drawLine( QPointF( plot.left(), plot.center().y() ), QPointF( plot.right(), plot.center().y() ) );
+    p.drawLine( QPointF( plot.left(), plot.bottom() ), QPointF( plot.right(), plot.bottom() ) );
+
+    QFont f = font();
+    f.setPixelSize( 10 );
+    p.setFont( f );
+    p.setPen( QColor( 100, 112, 128 ) );
+    p.drawText( QRectF( 4, plot.top() - 6, 36, 14 ), Qt::AlignRight | Qt::AlignVCenter, QString::number( maxV, 'f', 3 ) );
+    p.drawText( QRectF( 4, plot.bottom() - 8, 36, 14 ), Qt::AlignRight | Qt::AlignVCenter, QString::number( minV, 'f', 3 ) );
+
+    const int n = m_bestRmse.size();
+    auto mapPoint = [&]( int idx, double val ) -> QPointF {
+      const double x = n <= 1 ? plot.left() : plot.left() + ( plot.width() * idx ) / ( n - 1 );
+      const double ratio = std::clamp( ( val - minV ) / ( maxV - minV ), 0.0, 1.0 );
+      const double y = plot.bottom() - ratio * plot.height();
+      return QPointF( x, y );
+    };
+
+    if ( n >= 2 )
+    {
+      QPolygonF candPoly, bestPoly;
+      candPoly.reserve( n );
+      bestPoly.reserve( n );
+      for ( int i = 0; i < n; ++i )
+      {
+        candPoly.append( mapPoint( i, m_candidateRmse[i] ) );
+        bestPoly.append( mapPoint( i, m_bestRmse[i] ) );
+      }
+      p.setPen( QPen( QColor( 235, 145, 55, 165 ), 1.2 ) );
+      p.drawPolyline( candPoly );
+      p.setPen( QPen( QColor( 22, 168, 58 ), 2.2 ) );
+      p.drawPolyline( bestPoly );
+    }
+    else
+    {
+      p.setPen( QPen( QColor( 22, 168, 58 ), 4, Qt::SolidLine, Qt::RoundCap ) );
+      p.drawPoint( mapPoint( 0, m_bestRmse[0] ) );
+    }
+
+    // Legend
+    p.setPen( QColor( 22, 168, 58 ) );
+    p.drawText( QRectF( plot.left(), 2, plot.width() * 0.5, 14 ), Qt::AlignLeft | Qt::AlignVCenter,
+                QCoreApplication::translate( "ParamModelerDock", "Green: Best RMSE" ) );
+    p.setPen( QColor( 215, 120, 30 ) );
+    p.drawText( QRectF( plot.center().x(), 2, plot.width() * 0.5, 14 ), Qt::AlignRight | Qt::AlignVCenter,
+                QCoreApplication::translate( "ParamModelerDock", "Orange: Trial RMSE" ) );
+  }
+
+private:
+  QVector<double> m_candidateRmse;
+  QVector<double> m_bestRmse;
+};
+}
+
+void ParamModelerDock::showAutoFineTuneDialog()
+{
+  if ( m_autoFineTuneDialog )
+  {
+    m_autoFineTuneDialog->show();
+    m_autoFineTuneDialog->raise();
+    m_autoFineTuneDialog->activateWindow();
+    return;
+  }
+  if ( !m_realtimeModelLoaded )
+    onLoadToQGIS3D( false );
+  if ( !m_realtimeModelLoaded || !m_pointCloudLayer || m_fitCloudPoints.isEmpty() )
+  {
+    QMessageBox::warning( this, tr( "Auto fine-tune" ), tr( "Load a model and its point cloud into the 3D view first." ) );
+    return;
+  }
+
+  auto *dialog = new QDialog( this );
+  dialog->setAttribute( Qt::WA_DeleteOnClose );
+  dialog->setWindowTitle( tr( "Auto fine-tune (Simulated Annealing)" ) );
+  dialog->setMinimumWidth( 440 );
+  m_autoFineTuneDialog = dialog;
+
+  auto *root = new QVBoxLayout( dialog );
+  auto *form = new QFormLayout();
+
+  auto *paramCombo = new QComboBox( dialog );
+  form->addRow( tr( "Target parameter:" ), paramCombo );
+
+  auto *fixedEndCombo = new QComboBox( dialog );
+  auto *fixedEndLabel = new QLabel( tr( "Fixed end:" ), dialog );
+  form->addRow( fixedEndLabel, fixedEndCombo );
+
+  auto *rangeSpin = new QDoubleSpinBox( dialog );
+  rangeSpin->setDecimals( 3 );
+  rangeSpin->setRange( 0.01, 50.0 );
+  rangeSpin->setSingleStep( 0.1 );
+  rangeSpin->setValue( 2.00 );
+  form->addRow( tr( "Search range (±):" ), rangeSpin );
+
+  auto *objectiveCombo = new QComboBox( dialog );
+  objectiveCombo->addItem( tr( "Hybrid (minimize RMSE + maximize surface fit)" ),
+                           static_cast<int>( ParamModelerFit::AnnealingObjective::HybridRmseAndFit ) );
+  objectiveCombo->addItem( tr( "Minimize 3D RMSE" ),
+                           static_cast<int>( ParamModelerFit::AnnealingObjective::MinimizeRmse ) );
+  objectiveCombo->addItem( tr( "Maximize surface fit rate" ),
+                           static_cast<int>( ParamModelerFit::AnnealingObjective::MaximizeSurfaceFit ) );
+  form->addRow( tr( "Objective:" ), objectiveCombo );
+
+  auto *iterSpin = new QSpinBox( dialog );
+  iterSpin->setRange( 20, 300 );
+  iterSpin->setSingleStep( 10 );
+  iterSpin->setValue( 80 );
+  form->addRow( tr( "Iterations:" ), iterSpin );
+
+  auto *tempSpin = new QDoubleSpinBox( dialog );
+  tempSpin->setDecimals( 3 );
+  tempSpin->setRange( 0.01, 2.0 );
+  tempSpin->setSingleStep( 0.05 );
+  tempSpin->setValue( 0.25 );
+  form->addRow( tr( "Initial temperature:" ), tempSpin );
+
+  root->addLayout( form );
+
+  auto *curveWidget = new AnnealingCurveWidget( dialog );
+  root->addWidget( curveWidget );
+
+  auto *progressBar = new QProgressBar( dialog );
+  progressBar->setRange( 0, 80 );
+  progressBar->setValue( 0 );
+  root->addWidget( progressBar );
+
+  auto *statusLabel = new QLabel( dialog );
+  statusLabel->setWordWrap( true );
+  statusLabel->setStyleSheet( QStringLiteral( "padding: 6px; background: #f7f9fc; border: 1px solid #dce3ec; border-radius: 4px;" ) );
+  root->addWidget( statusLabel );
+
+  auto *btnRow = new QHBoxLayout();
+  auto *startBtn = new QPushButton( tr( "Start annealing" ), dialog );
+  auto *stopBtn = new QPushButton( tr( "Stop" ), dialog );
+  auto *restoreBtn = new QPushButton( tr( "Restore before tune" ), dialog );
+  auto *closeBtn = new QPushButton( tr( "Close" ), dialog );
+  stopBtn->setEnabled( false );
+  restoreBtn->setEnabled( false );
+  btnRow->addWidget( startBtn );
+  btnRow->addWidget( stopBtn );
+  btnRow->addWidget( restoreBtn );
+  btnRow->addStretch();
+  btnRow->addWidget( closeBtn );
+  root->addLayout( btnRow );
+
+  struct RunnerState
+  {
+    QVector<AutoTuneParamEntry> entries;
+    AutoTuneParamEntry activeEntry;
+    QPointer<QDoubleSpinBox> activeSpin;
+    QPointer<QToolButton> dirButton;
+    bool running = false;
+    bool hasSnapshot = false;
+    double snapshotValue = 0.0;
+    double snapshotTx = 0.0;
+    double snapshotTy = 0.0;
+    double snapshotTz = 0.0;
+    QVector3D snapshotRemainder;
+
+    int step = 0;
+    int maxSteps = 80;
+    int warmSteps = 12;
+    int refineSteps = 10;
+    int stagnationSteps = 0;
+    double minBound = 0.0;
+    double maxBound = 1.0;
+    double precisionUnit = 0.01;
+    double searchHalfRange = 2.0;
+    double initialTemp = 0.25;
+    double temperature = 0.25;
+    double coolingRate = 0.94;
+    double derivative = 0.0; // 0.0 = lower fixed, 1.0 = upper fixed, 0.5 = center fixed (for recess: -1.0, 0.0, -0.5)
+    ParamModelerFit::AnnealingObjective objective = ParamModelerFit::AnnealingObjective::HybridRmseAndFit;
+
+    double initialValue = 0.0;
+    ParamModelerFit::Metrics initialMetrics;
+    double currentValue = 0.0;
+    double currentEnergy = 1e9;
+    double bestValue = 0.0;
+    double bestTx = 0.0;
+    double bestTy = 0.0;
+    double bestTz = 0.0;
+    double bestEnergy = 1e9;
+    ParamModelerFit::Metrics bestMetrics;
+    QRandomGenerator rng{ 42 };
+  };
+  auto state = std::make_shared<RunnerState>();
+
+  auto evaluateCurrentDock = [this]( QVector<int> *outBuckets = nullptr ) -> ParamModelerFit::Metrics {
+    const MeshData mesh = BuildMesh::build( this->primitiveType(), this );
+    QMatrix4x4 pose;
+    pose.translate( poseTranslateX(), poseTranslateY(), poseTranslateZ() );
+    pose.rotate( poseRotateX(), 1, 0, 0 );
+    pose.rotate( poseRotateY(), 0, 1, 0 );
+    pose.rotate( poseRotateZ(), 0, 0, 1 );
+    return ParamModelerFit::evaluate( mesh, m_fitCloudPoints, pose, m_fitTolerance,
+                                      outBuckets ? m_displayFitPoints : QVector<QVector3D>(), nullptr, outBuckets );
+  };
+
+  // Apply candidate value relative to the snapshot baseline so translation never drifts or suffers from rounding loss.
+  auto applyCandidateValue = [this, state]( double candidateValue ) -> double {
+    if ( !state->activeSpin ) return candidateValue;
+    const QScopedValueRollback<bool> suspendHeight( m_suspendHeightCompensation, true );
+    const QScopedValueRollback<bool> suspendAnchor( m_anchorLockCompensating, true );
+    state->activeSpin->setValue( candidateValue );
+    if ( m_previewTimer ) m_previewTimer->stop();
+    if ( m_fitTimer ) m_fitTimer->stop();
+    const double actualVal = state->activeSpin->value();
+    if ( state->activeEntry.axis.lengthSquared() > 0.0f )
+    {
+      const double offset = ( state->snapshotValue - actualVal ) * state->derivative;
+      const QVector3D worldDelta = modelRotationMatrix( this ).mapVector( state->activeEntry.axis * static_cast<float>( offset ) ) + state->snapshotRemainder;
+      const double tx = std::clamp( state->snapshotTx + worldDelta.x(), ui->spinBoxTX->minimum(), ui->spinBoxTX->maximum() );
+      const double ty = std::clamp( state->snapshotTy + worldDelta.y(), ui->spinBoxTY->minimum(), ui->spinBoxTY->maximum() );
+      const double tz = std::clamp( state->snapshotTz + worldDelta.z(), ui->spinBoxTZ->minimum(), ui->spinBoxTZ->maximum() );
+      setPoseTranslate( tx, ty, tz );
+    }
+    return actualVal;
+  };
+
+  auto derivativeForMode = []( const AutoTuneParamEntry &entry, ParamModelerFit::AnnealingFixedMode mode ) -> double {
+    if ( entry.axis.lengthSquared() <= 0.0f ) return 0.0;
+    if ( entry.isRecessDepth )
+    {
+      if ( mode == ParamModelerFit::AnnealingFixedMode::KeepLowerEndFixed ) return -1.0;
+      if ( mode == ParamModelerFit::AnnealingFixedMode::KeepCenterFixed ) return -0.5;
+      return 0.0;
+    }
+    if ( mode == ParamModelerFit::AnnealingFixedMode::KeepUpperEndFixed ) return 1.0;
+    if ( mode == ParamModelerFit::AnnealingFixedMode::KeepCenterFixed ) return 0.5;
+    return 0.0;
+  };
+
+  auto formatStatus = [this, state]( const QString &header, double curVal, const ParamModelerFit::Metrics &curMetrics ) -> QString {
+    return tr( "%1\n"
+               "Value: %2 → Best %3 (Current %4)\n"
+               "RMSE: %5 → Best %6 (Current %7)\n"
+               "Surface fit: %8% → Best %9% (Current %10%)" )
+      .arg( header )
+      .arg( state->initialValue, 0, 'f', 3 )
+      .arg( state->bestValue, 0, 'f', 3 )
+      .arg( curVal, 0, 'f', 3 )
+      .arg( state->initialMetrics.rmse, 0, 'f', 4 )
+      .arg( state->bestMetrics.rmse, 0, 'f', 4 )
+      .arg( curMetrics.rmse, 0, 'f', 4 )
+      .arg( state->initialMetrics.percentage( state->initialMetrics.surfaceCount ), 0, 'f', 1 )
+      .arg( state->bestMetrics.percentage( state->bestMetrics.surfaceCount ), 0, 'f', 1 )
+      .arg( curMetrics.percentage( curMetrics.surfaceCount ), 0, 'f', 1 );
+  };
+
+  auto syncParameterUi = [this, paramCombo, fixedEndCombo, fixedEndLabel, rangeSpin, statusLabel, curveWidget, state, evaluateCurrentDock]() {
+    if ( state->running ) return;
+    const int idx = paramCombo->currentIndex();
+    if ( idx < 0 || idx >= state->entries.size() ) return;
+    state->activeEntry = state->entries[idx];
+    QDoubleSpinBox *spin = state->activeEntry.spin;
+    state->activeSpin = spin;
+    if ( !spin ) return;
+
+    state->dirButton = spin->parentWidget()
+      ? spin->parentWidget()->findChild<QToolButton *>( spin->objectName() + QStringLiteral( "Direction" ) )
+      : nullptr;
+    const bool hasAxis = state->activeEntry.axis.lengthSquared() > 0.0f;
+    fixedEndCombo->blockSignals( true );
+    fixedEndCombo->clear();
+    if ( hasAxis )
+    {
+      fixedEndLabel->setVisible( true );
+      fixedEndCombo->setVisible( true );
+      fixedEndCombo->addItem( tr( "Auto-select best fixed end (Recommended)" ),
+                              static_cast<int>( ParamModelerFit::AnnealingFixedMode::AutoBestEnd ) );
+      fixedEndCombo->addItem( tr( "Keep lower/left/bottom end fixed" ),
+                              static_cast<int>( ParamModelerFit::AnnealingFixedMode::KeepLowerEndFixed ) );
+      fixedEndCombo->addItem( tr( "Keep upper/right/top end fixed" ),
+                              static_cast<int>( ParamModelerFit::AnnealingFixedMode::KeepUpperEndFixed ) );
+      fixedEndCombo->addItem( tr( "Keep center fixed (symmetric resize)" ),
+                              static_cast<int>( ParamModelerFit::AnnealingFixedMode::KeepCenterFixed ) );
+      fixedEndCombo->setCurrentIndex( 0 );
+    }
+    else
+    {
+      fixedEndLabel->setVisible( false );
+      fixedEndCombo->setVisible( false );
+    }
+    fixedEndCombo->blockSignals( false );
+
+    const double span = spin->maximum() - spin->minimum();
+    const bool isRatio = span <= 2.0;
+    const bool isAngle = spin == ui->spinBoxTGAngle;
+    rangeSpin->setDecimals( spin->decimals() );
+    rangeSpin->setSingleStep( spin->singleStep() * 5.0 );
+    rangeSpin->setValue( isRatio ? 0.25 : ( isAngle ? 18.0 : std::clamp( spin->value() * 0.25, 1.50, 6.00 ) ) );
+
+    curveWidget->clearHistory();
+    const auto m = evaluateCurrentDock();
+    state->initialValue = spin->value();
+    state->bestValue = spin->value();
+    state->initialMetrics = m;
+    state->bestMetrics = m;
+    statusLabel->setText( tr( "Current %1 = %2 | 3D RMSE: %3 | Surface fit: %4%" )
+                            .arg( state->activeEntry.label )
+                            .arg( spin->value(), 0, 'f', 3 )
+                            .arg( m.rmse, 0, 'f', 4 )
+                            .arg( m.percentage( m.surfaceCount ), 0, 'f', 1 ) );
+  };
+
+  auto populateParameters = [this, paramCombo, state, syncParameterUi]() {
+    if ( state->running ) return;
+    state->entries = autoTuneParameterEntries( ui );
+    paramCombo->blockSignals( true );
+    paramCombo->clear();
+    for ( const auto &entry : state->entries )
+      paramCombo->addItem( QStringLiteral( "%1 (%2)" ).arg( entry.label ).arg( entry.spin->value(), 0, 'f', 2 ) );
+    paramCombo->blockSignals( false );
+    syncParameterUi();
+  };
+
+  connect( paramCombo, qOverload<int>( &QComboBox::currentIndexChanged ), dialog, [syncParameterUi]( int ) {
+    syncParameterUi();
+  } );
+  connect( fixedEndCombo, qOverload<int>( &QComboBox::currentIndexChanged ), dialog, [state, fixedEndCombo]( int index ) {
+    if ( index < 0 || !state->dirButton ) return;
+    const auto mode = static_cast<ParamModelerFit::AnnealingFixedMode>( fixedEndCombo->itemData( index ).toInt() );
+    if ( mode == ParamModelerFit::AnnealingFixedMode::KeepLowerEndFixed )
+      state->dirButton->setChecked( false );
+    else if ( mode == ParamModelerFit::AnnealingFixedMode::KeepUpperEndFixed )
+      state->dirButton->setChecked( true );
+  } );
+  connect( ui->comboPrimitive, qOverload<int>( &QComboBox::currentIndexChanged ), dialog, [populateParameters]( int ) {
+    populateParameters();
+  } );
+
+  auto *stepTimer = new QTimer( dialog );
+  stepTimer->setInterval( 22 );
+
+  auto finishAnnealing = [this, state, stepTimer, startBtn, stopBtn, restoreBtn, paramCombo, fixedEndCombo, rangeSpin, objectiveCombo, iterSpin, tempSpin, statusLabel, formatStatus, applyCandidateValue]( bool completed ) {
+    stepTimer->stop();
+    state->running = false;
+    if ( state->activeSpin )
+    {
+      applyCandidateValue( state->bestValue );
+      m_dimensionTranslationRemainder = QVector3D(
+        state->bestTx - poseTranslateX(),
+        state->bestTy - poseTranslateY(),
+        state->bestTz - poseTranslateZ() );
+      retargetAnchorLockToCurrentPosition();
+    }
+    onUpdatePreview();
+    if ( m_fitTimer ) m_fitTimer->stop();
+    updateFitEvaluation();
+
+    startBtn->setEnabled( true );
+    stopBtn->setEnabled( false );
+    restoreBtn->setEnabled( state->hasSnapshot );
+    paramCombo->setEnabled( true );
+    fixedEndCombo->setEnabled( true );
+    rangeSpin->setEnabled( true );
+    objectiveCombo->setEnabled( true );
+    iterSpin->setEnabled( true );
+    tempSpin->setEnabled( true );
+
+    const QString header = completed
+      ? tr( "Simulated annealing finished (%1/%2 steps) — applied best value" ).arg( state->step ).arg( state->maxSteps )
+      : tr( "Simulated annealing stopped at step %1/%2 — applied best value so far" ).arg( state->step ).arg( state->maxSteps );
+    statusLabel->setText( formatStatus( header, state->bestValue, state->bestMetrics ) );
+  };
+
+  connect( stepTimer, &QTimer::timeout, dialog, [this, state, progressBar, statusLabel, curveWidget, evaluateCurrentDock, formatStatus, finishAnnealing, applyCandidateValue]() {
+    if ( !state->running || !state->activeSpin )
+    {
+      finishAnnealing( false );
+      return;
+    }
+    if ( state->step >= state->maxSteps )
+    {
+      finishAnnealing( true );
+      return;
+    }
+
+    ++state->step;
+    progressBar->setValue( state->step );
+
+    double candidate = state->currentValue;
+    const int mainEndStep = state->maxSteps - state->refineSteps;
+
+    if ( state->step <= state->warmSteps )
+    {
+      // Phase 1: Global quasi-uniform warm scan across [minBound, maxBound] so SA immediately sees the global basin
+      const double frac = ( state->warmSteps <= 1 )
+        ? 0.5
+        : static_cast<double>( state->step - 1 ) / static_cast<double>( state->warmSteps - 1 );
+      const double jitter = ( state->rng.generateDouble() - 0.5 ) * ( state->maxBound - state->minBound ) / std::max( 2, state->warmSteps );
+      candidate = ParamModelerFit::quantizeAnnealingValue(
+        state->minBound + frac * ( state->maxBound - state->minBound ) + jitter,
+        state->minBound, state->maxBound, state->precisionUnit );
+    }
+    else if ( state->step <= mainEndStep )
+    {
+      // Phase 2: Fast Simulated Annealing (Cauchy-Lorentz jump distribution + re-annealing from best if stagnated)
+      if ( state->stagnationSteps >= 10 )
+      {
+        state->currentValue = state->bestValue;
+        state->currentEnergy = state->bestEnergy;
+        state->temperature = std::max( state->temperature, state->initialTemp * 0.45 );
+        state->stagnationSteps = 0;
+      }
+      const double saProgress = static_cast<double>( state->step - state->warmSteps ) /
+                                static_cast<double>( std::max( 1, mainEndStep - state->warmSteps ) );
+      const double tempRatio = std::clamp( state->temperature / std::max( 1e-4, state->initialTemp ), 0.02, 1.0 );
+      const double radius = std::max( state->precisionUnit * 2.0,
+                                      state->searchHalfRange * ( 1.0 - 0.70 * saProgress ) );
+      const double delta = ParamModelerFit::cauchyAnnealingDelta( state->rng.generateDouble(), tempRatio, radius );
+      candidate = ParamModelerFit::quantizeAnnealingValue(
+        state->currentValue + delta, state->minBound, state->maxBound, state->precisionUnit );
+      if ( std::abs( candidate - state->currentValue ) < state->precisionUnit * 0.5 )
+      {
+        const double dir = ( state->rng.generateDouble() < 0.5 ? -1.0 : 1.0 );
+        candidate = ParamModelerFit::quantizeAnnealingValue(
+          state->currentValue + dir * state->precisionUnit, state->minBound, state->maxBound, state->precisionUnit );
+      }
+    }
+    else
+    {
+      // Phase 3: Fine local grid polishing around bestValue (±1..±5 precision steps)
+      const int k = state->step - mainEndStep;
+      const int offsetSteps = ( ( k + 1 ) / 2 ) * ( ( k % 2 == 1 ) ? 1 : -1 );
+      candidate = ParamModelerFit::quantizeAnnealingValue(
+        state->bestValue + offsetSteps * state->precisionUnit,
+        state->minBound, state->maxBound, state->precisionUnit );
+    }
+
+    const double prevVal = state->currentValue;
+    const double actualCandidate = applyCandidateValue( candidate );
+    const bool refreshColorsNow = ( state->step % 4 == 0 );
+    QVector<int> fitBuckets;
+    const auto candMetrics = evaluateCurrentDock( refreshColorsNow ? &fitBuckets : nullptr );
+    const double candEnergy = ParamModelerFit::annealingEnergy( candMetrics, m_fitTolerance, state->objective );
+
+    bool improvedBest = false;
+    if ( candEnergy < state->bestEnergy - 1e-9 )
+    {
+      state->bestEnergy = candEnergy;
+      state->bestValue = actualCandidate;
+      state->bestTx = poseTranslateX();
+      state->bestTy = poseTranslateY();
+      state->bestTz = poseTranslateZ();
+      state->bestMetrics = candMetrics;
+      state->stagnationSteps = 0;
+      improvedBest = true;
+    }
+    else
+    {
+      ++state->stagnationSteps;
+    }
+
+    curveWidget->appendPoint( candMetrics.rmse, state->bestMetrics.rmse );
+
+    const double deltaE = candEnergy - state->currentEnergy;
+    const bool accept = ( state->step <= state->warmSteps )
+      ? improvedBest
+      : ( ( deltaE <= 0.0 ) ||
+          ( state->step <= mainEndStep && state->temperature > 1e-6 &&
+            state->rng.generateDouble() < std::exp( -deltaE / state->temperature ) ) );
+
+    if ( accept )
+    {
+      state->currentValue = actualCandidate;
+      state->currentEnergy = candEnergy;
+    }
+    else
+    {
+      applyCandidateValue( prevVal );
+    }
+
+    // Always render the current accepted (or best during polishing) state in 3D so the user sees smooth live feedback
+    onUpdatePreview();
+    if ( m_fitTimer ) m_fitTimer->stop();
+    if ( refreshColorsNow && !fitBuckets.isEmpty() )
+    {
+      ParamModelerScene3D::setPointCloudFitColors( m_pointCloudLayer, fitBuckets );
+      updateFaceFitView( modelRotationMatrix( this ), fitBuckets );
+    }
+
+    state->temperature *= state->coolingRate;
+    const QString header = tr( "Annealing step %1/%2 (T = %3)" )
+                             .arg( state->step ).arg( state->maxSteps ).arg( state->temperature, 0, 'f', 4 );
+    statusLabel->setText( formatStatus( header, actualCandidate, candMetrics ) );
+
+    if ( state->step >= state->maxSteps )
+      finishAnnealing( true );
+  } );
+
+  connect( startBtn, &QPushButton::clicked, dialog, [this, state, paramCombo, fixedEndCombo, rangeSpin, objectiveCombo, iterSpin, tempSpin, progressBar, curveWidget, startBtn, stopBtn, restoreBtn, stepTimer, evaluateCurrentDock, applyCandidateValue, derivativeForMode]() {
+    const int idx = paramCombo->currentIndex();
+    if ( idx < 0 || idx >= state->entries.size() || !state->entries[idx].spin )
+      return;
+    state->activeEntry = state->entries[idx];
+    QDoubleSpinBox *spin = state->activeEntry.spin;
+    state->activeSpin = spin;
+    state->snapshotValue = spin->value();
+    state->snapshotTx = poseTranslateX();
+    state->snapshotTy = poseTranslateY();
+    state->snapshotTz = poseTranslateZ();
+    state->snapshotRemainder = m_dimensionTranslationRemainder;
+    state->hasSnapshot = true;
+
+    state->initialValue = spin->value();
+    state->currentValue = spin->value();
+    state->bestValue = spin->value();
+    state->bestTx = state->snapshotTx;
+    state->bestTy = state->snapshotTy;
+    state->bestTz = state->snapshotTz;
+
+    state->maxSteps = iterSpin->value();
+    state->warmSteps = std::clamp( state->maxSteps / 6, 6, 16 );
+    state->refineSteps = std::clamp( state->maxSteps / 8, 6, 12 );
+    state->step = 0;
+    state->stagnationSteps = 0;
+    state->searchHalfRange = rangeSpin->value();
+    state->precisionUnit = std::pow( 10.0, -spin->decimals() );
+    if ( spin->singleStep() > state->precisionUnit )
+      state->precisionUnit = std::min( spin->singleStep(), 0.01 );
+    state->minBound = std::max( spin->minimum(), state->initialValue - state->searchHalfRange );
+    state->maxBound = std::min( spin->maximum(), state->initialValue + state->searchHalfRange );
+    if ( state->minBound == 0.0 && spin->minimum() == 0.0 && spin != ui->spinBoxICOffsetX && spin != ui->spinBoxICOffsetY &&
+         spin != ui->spinBoxCylHemiBulge && spin != ui->spinBoxFTMiddleRise )
+      state->minBound = std::max( state->minBound, state->precisionUnit );
+
+    state->initialTemp = tempSpin->value();
+    state->temperature = state->initialTemp;
+    const double endTemp = 0.004;
+    state->coolingRate = std::pow( endTemp / std::max( endTemp * 1.1, state->temperature ), 1.0 / std::max( 1, state->maxSteps ) );
+    state->objective = static_cast<ParamModelerFit::AnnealingObjective>( objectiveCombo->currentData().toInt() );
+    state->rng.seed( static_cast<quint32>( QDateTime::currentMSecsSinceEpoch() & 0xFFFFFFFF ) );
+
+    const auto initM = evaluateCurrentDock();
+    const double initE = ParamModelerFit::annealingEnergy( initM, m_fitTolerance, state->objective );
+    state->initialMetrics = initM;
+    state->bestMetrics = initM;
+    state->currentEnergy = initE;
+    state->bestEnergy = initE;
+
+    // Resolve fixed-end derivative (if AutoBestEnd, probe lower/upper/center at 4 sample points and pick the best anchor)
+    const auto selectedMode = fixedEndCombo->isVisible()
+      ? static_cast<ParamModelerFit::AnnealingFixedMode>( fixedEndCombo->currentData().toInt() )
+      : ParamModelerFit::AnnealingFixedMode::KeepLowerEndFixed;
+    if ( state->activeEntry.axis.lengthSquared() > 0.0f &&
+         selectedMode == ParamModelerFit::AnnealingFixedMode::AutoBestEnd )
+    {
+      double bestModeDerivative = 0.0;
+      double bestModeEnergy = initE;
+      for ( auto candMode : { ParamModelerFit::AnnealingFixedMode::KeepLowerEndFixed,
+                              ParamModelerFit::AnnealingFixedMode::KeepUpperEndFixed,
+                              ParamModelerFit::AnnealingFixedMode::KeepCenterFixed } )
+      {
+        state->derivative = derivativeForMode( state->activeEntry, candMode );
+        for ( double f : { -0.6, -0.25, 0.25, 0.6 } )
+        {
+          const double probe = ParamModelerFit::quantizeAnnealingValue(
+            state->initialValue + f * state->searchHalfRange, state->minBound, state->maxBound, state->precisionUnit );
+          applyCandidateValue( probe );
+          const auto m = evaluateCurrentDock();
+          const double e = ParamModelerFit::annealingEnergy( m, m_fitTolerance, state->objective );
+          if ( e < bestModeEnergy )
+          {
+            bestModeEnergy = e;
+            bestModeDerivative = state->derivative;
+          }
+        }
+      }
+      state->derivative = bestModeDerivative;
+      applyCandidateValue( state->initialValue );
+    }
+    else
+    {
+      state->derivative = derivativeForMode( state->activeEntry, selectedMode );
+    }
+
+    curveWidget->clearHistory();
+    curveWidget->appendPoint( initM.rmse, initM.rmse );
+    progressBar->setRange( 0, state->maxSteps );
+    progressBar->setValue( 0 );
+    state->running = true;
+
+    startBtn->setEnabled( false );
+    stopBtn->setEnabled( true );
+    restoreBtn->setEnabled( false );
+    paramCombo->setEnabled( false );
+    fixedEndCombo->setEnabled( false );
+    rangeSpin->setEnabled( false );
+    objectiveCombo->setEnabled( false );
+    iterSpin->setEnabled( false );
+    tempSpin->setEnabled( false );
+
+    stepTimer->start();
+  } );
+
+  connect( stopBtn, &QPushButton::clicked, dialog, [finishAnnealing]() {
+    finishAnnealing( false );
+  } );
+
+  connect( restoreBtn, &QPushButton::clicked, dialog, [this, state, statusLabel, curveWidget, evaluateCurrentDock, formatStatus, applyCandidateValue]() {
+    if ( !state->hasSnapshot || !state->activeSpin || state->running ) return;
+    applyCandidateValue( state->snapshotValue );
+    setPoseTranslate( state->snapshotTx, state->snapshotTy, state->snapshotTz );
+    m_dimensionTranslationRemainder = state->snapshotRemainder;
+    retargetAnchorLockToCurrentPosition();
+    onUpdatePreview();
+    if ( m_fitTimer ) m_fitTimer->stop();
+    updateFitEvaluation();
+    const auto m = evaluateCurrentDock();
+    state->bestValue = state->snapshotValue;
+    state->bestTx = state->snapshotTx;
+    state->bestTy = state->snapshotTy;
+    state->bestTz = state->snapshotTz;
+    state->bestMetrics = m;
+    curveWidget->clearHistory();
+    statusLabel->setText( formatStatus( tr( "Restored to value before annealing" ), state->snapshotValue, m ) );
+  } );
+
+  connect( closeBtn, &QPushButton::clicked, dialog, [dialog, state, finishAnnealing]() {
+    if ( state->running )
+      finishAnnealing( false );
+    dialog->close();
+  } );
+
+  populateParameters();
+  dialog->show();
+}
+
 void ParamModelerDock::scheduleFitEvaluation()
 {
   if ( !m_fitTimer )
@@ -3431,10 +4212,10 @@ void ParamModelerDock::updateFitEvaluation()
   pose.rotate( poseRotateX(), 1, 0, 0 );
   pose.rotate( poseRotateY(), 0, 1, 0 );
   pose.rotate( poseRotateZ(), 0, 0, 1 );
-  QVector<bool> surfaceFit;
+  QVector<int> fitBuckets;
   const auto metrics = ParamModelerFit::evaluate( mesh, m_fitCloudPoints, pose, m_fitTolerance,
-                                                m_displayFitPoints, &surfaceFit );
-  updateFaceFitView( pose, surfaceFit );
+                                                m_displayFitPoints, nullptr, &fitBuckets );
+  updateFaceFitView( pose, fitBuckets );
   if ( !metrics.count )
   {
     ParamModelerScene3D::setFitMetricText( mIface, QString() );
@@ -3442,7 +4223,7 @@ void ParamModelerDock::updateFitEvaluation()
     if ( m_fitDetailsLabel ) m_fitDetailsLabel->setText( tr( "Load a model and point cloud to evaluate." ) );
     return;
   }
-  ParamModelerScene3D::setPointCloudFitColors( m_pointCloudLayer, surfaceFit );
+  ParamModelerScene3D::setPointCloudFitColors( m_pointCloudLayer, fitBuckets );
   if ( !m_fitBaseline )
     m_fitBaseline = QSharedPointer<ParamModelerFit::Baseline>::create( mesh, m_fitCloudPoints, pose );
   const auto &initial = m_fitBaseline->metrics( m_fitTolerance );

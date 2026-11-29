@@ -74,7 +74,7 @@ QString friendlyProcessError( const QString &name, const QString &stderrText )
       return QStringLiteral(
         "%1 predict failed.\n\n"
         "PTv3 uses spconv sparse CUDA operators and cannot run with the current CPU-only PyTorch environment.\n"
-        "Use PCT on this computer, or run PTv3 on a CUDA/GPU machine and connect it as a remote inference backend.\n\n"
+        "Configure the remote PTv3 GPU inference backend in settings, or use a CUDA-enabled PyTorch environment.\n\n"
         "Original error: Torch not compiled with CUDA enabled." ).arg( name );
     }
     if ( stderrText.contains( QStringLiteral( "No module named 'addict'" ) ) ||
@@ -218,14 +218,6 @@ PointNetBackendConfig backendConfig( PointNetBackend backend )
       ParamModelerConfig::classifyLogDir( backend )
     };
   }
-  if ( backend == PointNetBackend::PCT )
-  {
-    return {
-      QStringLiteral( "PCT" ),
-      ParamModelerConfig::classifyScript( backend ),
-      ParamModelerConfig::classifyLogDir( backend )
-    };
-  }
   if ( backend == PointNetBackend::PTv3 )
   {
     return {
@@ -253,11 +245,9 @@ PointNetRegressionConfig regressionConfig( PointNetBackend backend, const QStrin
   if ( backend == PointNetBackend::PointNet )
     return { QStringLiteral( "PointNet" ), prim, QString(), QString() };
 
-  const bool isPCT = ( backend == PointNetBackend::PCT );
   const bool isPTv3 = ( backend == PointNetBackend::PTv3 );
-  const bool usePointNeXt = ( backend == PointNetBackend::PointNeXt || isPCT || isPTv3 );
+  const bool usePointNeXt = ( backend == PointNetBackend::PointNeXt || isPTv3 );
   const QString modelName = isPTv3 ? QStringLiteral( "PTv3" )
-                           : isPCT ? QStringLiteral( "PCT" )
                            : usePointNeXt ? QStringLiteral( "PointNeXt" )
                            : QStringLiteral( "PointNet++" );
   const QString script = ParamModelerConfig::regressionScript( backend );
@@ -284,47 +274,17 @@ PointNetRegressionConfig regressionConfig( PointNetBackend backend, const QStrin
   if ( !stemNames.contains( prim ) )
     return { modelName, prim, script, QString() };
 
-  // PCT variant selection: recent experiments showed that no single suffix is
-  // best for all primitives.  Prefer the per-class test winner when it exists,
-  // then fall back to the user-configured default suffix.
-  static const QMap<QString, QString> pctBestSuffix = {
-    { QStringLiteral( "ShortRidgeHipRoofHouse" ), QStringLiteral( "_v6_normals" ) },
-    { QStringLiteral( "ConicalRoofHouse" ),         QStringLiteral( "_v6_normals" ) },
-    { QStringLiteral( "FlatRoofHouse" ),               QStringLiteral( "_v6_normals" ) },
-    { QStringLiteral( "RoundFlatRoofHouse" ),             QStringLiteral( "_v6_normals" ) },
-    { QStringLiteral( "DomeRoofHouse" ),         QStringLiteral( "_v4_normals" ) },
-    { QStringLiteral( "CurvedRoofRoundHouse" ),  QStringLiteral( "_v4_normals" ) },
-    { QStringLiteral( "GableRoofHouse" ),           QStringLiteral( "_v5_normals" ) },
-    { QStringLiteral( "BarrelRoofHouse" ),     QStringLiteral( "_v5_normals" ) },
-    { QStringLiteral( "RecessedRoofHouse" ),       QStringLiteral( "_v6_normals" ) },
-    { QStringLiteral( "LShapedHouse" ),               QStringLiteral( "_v6_normals" ) },
-    { QStringLiteral( "PyramidalRoofHouse" ),          QStringLiteral( "_v4_normals" ) },
-    { QStringLiteral( "FlatTopHipRoofHouse" ), QStringLiteral( "_v6_normals" ) },
-    { QStringLiteral( "AngledGableHouse" ),       QStringLiteral( "_v4_normals" ) }
-  };
-
-  const QString prefix = isPCT
-    ? QStringLiteral( "pct_reg_" )
-    : isPTv3
+  const QString prefix = isPTv3
     ? QStringLiteral( "ptv3_reg_" )
     : usePointNeXt
     ? ParamModelerConfig::regressionModelPrefix()
     : QStringLiteral( "reg_" );
-  QString suffix = isPCT
-    ? pctBestSuffix.value( prim, ParamModelerConfig::pctRegressionSuffix() )
-    : isPTv3
+  const QString suffix = isPTv3
     ? ParamModelerConfig::ptv3RegressionSuffix( prim )
     : usePointNeXt
     ? ParamModelerConfig::regressionModelSuffix()
     : QStringLiteral( "_v2" );
 
-  if ( isPCT )
-  {
-    const QString preferredDirName = prefix + stemNames.value( prim ) + suffix;
-    const QString preferredModel = base + preferredDirName + QStringLiteral( "/best_model.pth" );
-    if ( !QFileInfo::exists( preferredModel ) )
-      suffix = ParamModelerConfig::pctRegressionSuffix();
-  }
   const QString selectedStem = ParamModelerPrimitiveNames::slug( prim,
     !isPTv3 || ParamModelerPrimitiveNames::legacySuffix( suffix ) );
   const QString dirName = prefix + selectedStem + suffix;
@@ -835,7 +795,7 @@ PointNetRegressionResult PointNetRunner::predictParams( const QString &inputTxt,
       result.errorMessage = towerRegressionSchemaError( config.className, result.params );
     if ( result.errorMessage.isEmpty() )
       ParamModelerSuspendedRoof::reconstructSuspendedRoofHeights(
-        config.className, prepared.suspendedRoof, result.params );
+        result.className, prepared.suspendedRoof, result.params );
     return result;
   }
 
@@ -910,7 +870,7 @@ PointNetRegressionResult PointNetRunner::predictParams( const QString &inputTxt,
 
   if ( result.errorMessage.isEmpty() )
     ParamModelerSuspendedRoof::reconstructSuspendedRoofHeights(
-      config.className, prepared.suspendedRoof, result.params );
+      result.className, prepared.suspendedRoof, result.params );
 
   return result;
 }

@@ -124,7 +124,7 @@ class TowerTrainingTest(unittest.TestCase):
             self.assertEqual(server.regression_log_dir("CurvedRoofRoundHouse", "_v3_normals"),
                              server.PTV3_DIR / "logs/ptv3_reg_fourstage_v3_normals")
             self.assertEqual(server.regression_log_dir("FlatRoofHouse").name,
-                             "ptv3_reg_flatroof_v14_normals")
+                             "ptv3_reg_flatroof_v15_normals")
             self.assertEqual(server.health()["tower_reg_log"], str(server.regression_log_dir("CurvedRoofRoundHouse")))
 
     def test_explicit_missing_override_does_not_fall_back(self):
@@ -227,7 +227,7 @@ class TowerTrainingTest(unittest.TestCase):
             command = run.call_args.args[0]
             self.assertEqual(command[command.index("--log_dir") + 1], str(expected))
             self.assertEqual(response["model_log_dir"], str(expected))
-        self.assertEqual(server.regression_log_dir("FlatRoofHouse").name, "ptv3_reg_flatroof_v14_normals")
+        self.assertEqual(server.regression_log_dir("FlatRoofHouse").name, "ptv3_reg_flatroof_v15_normals")
 
     def test_missing_v12_tower_baseline_does_not_silently_use_v10(self):
         with patch.object(Path, "is_file", return_value=False), \
@@ -247,7 +247,7 @@ class TowerTrainingTest(unittest.TestCase):
         self.assertEqual(configured.CLS_LOG, configured.PTV3_DIR / "logs/ptv3_cls_v6")
         self.assertEqual(configured.regression_log_dir("FlatRoofHouse").name, "ptv3_reg_cuboid_v3_normals")
 
-    def test_default_classifier_is_v16_and_regression_is_v14(self):
+    def test_default_classifier_is_v16_and_regression_is_v14_with_v15_bbox_residual(self):
         with patch.dict(sys.modules, {"fastapi": SimpleNamespace(FastAPI=AppStub, Request=object),
                                       "pydantic": SimpleNamespace(BaseModel=object)}), \
              patch.dict("os.environ", {}, clear=True):
@@ -255,9 +255,13 @@ class TowerTrainingTest(unittest.TestCase):
         self.assertEqual(configured.CLS_LOG, configured.PTV3_DIR / "logs/ptv3_cls_v16")
         self.assertEqual(configured.health()["cls_log"], str(configured.CLS_LOG))
         self.assertEqual(configured.REG_SUFFIX, "_v14_normals")
+        v15_classes = {"FlatRoofHouse", "PyramidalRoofHouse", "FlatTopHipRoofHouse", "RecessedRoofHouse"}
         for old, new, _, slug, _ in PRIMITIVES:
+            expected_suffix = "_v15_normals" if new in v15_classes else "_v14_normals"
             for alias in (old, new):
                 self.assertEqual(configured.regression_log_dir(alias).name,
+                                 f"ptv3_reg_{slug}{expected_suffix}")
+                self.assertEqual(configured.regression_log_dir(alias, "_v14_normals").name,
                                  f"ptv3_reg_{slug}_v14_normals")
 
     def test_classifier_request_uses_v16_and_removes_temporary_input(self):
@@ -385,7 +389,7 @@ class TowerTrainingTest(unittest.TestCase):
         suffix = "_axis_scale_trial_normals"
         expected = server.PTV3_DIR / "logs/ptv3_reg_lshaped_axis_scale_trial_normals"
         self.assertEqual(server.regression_log_dir("LShapedHouse", suffix), expected)
-        self.assertEqual(server.regression_log_dir("FlatRoofHouse").name, "ptv3_reg_flatroof_v14_normals")
+        self.assertEqual(server.regression_log_dir("FlatRoofHouse").name, "ptv3_reg_flatroof_v15_normals")
         request = SimpleNamespace(primitive_type="LShapedHouse", model_suffix=suffix, input_coordinates="normalized",
                                   points_text="0 0 0\n", num_points=2048,
                                   bbox_x=20, bbox_y=10, bbox_z=5, scale=12)

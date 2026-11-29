@@ -8,6 +8,7 @@
  ***************************************************************************/
 
 #include "parammodeler_config.h"
+#include "parammodeler_primitive_names.h"
 #include <QDir>
 #include <QDialog>
 #include <QComboBox>
@@ -25,6 +26,16 @@
 // ------------------------------------------------------------------
 
 static const QString ptv3TowerDefaultSuffix = QStringLiteral( "_v14_normals" );
+static const QString ptv3BboxResidualDefaultSuffix = QStringLiteral( "_v15_normals" );
+
+static bool isPtv3BboxResidualV15Class( const QString &primitiveType )
+{
+  const QString canonical = ParamModelerPrimitiveNames::canonical( primitiveType );
+  return canonical == QStringLiteral( "FlatRoofHouse" ) ||
+         canonical == QStringLiteral( "PyramidalRoofHouse" ) ||
+         canonical == QStringLiteral( "FlatTopHipRoofHouse" ) ||
+         canonical == QStringLiteral( "RecessedRoofHouse" );
+}
 
 static QString setting( const QString &key, const QString &defaultVal )
 {
@@ -260,18 +271,6 @@ QString regressionModelSuffix()
                   QStringLiteral( "_v2" ) );
 }
 
-QString pctClassifyLogDir()
-{
-  return setting( QStringLiteral( "parammodeler/pctClassifyLogDir" ),
-                  pointnetBaseDir() + QStringLiteral( "pct_simple/logs/pct_cls_v4" ) );
-}
-
-QString pctRegressionSuffix()
-{
-  return setting( QStringLiteral( "parammodeler/pctRegressionSuffix" ),
-                  QStringLiteral( "_v4_normals" ) );
-}
-
 QString ptv3ClassifyLogDir()
 {
   migratePtv3ModelDefaults();
@@ -312,8 +311,15 @@ QString ptv3RegressionSuffix( const QString &primitiveType )
     if ( !suffix.isEmpty() )
       return suffix;
   }
-  return setting( QStringLiteral( "parammodeler/ptv3RegressionSuffix" ),
-                  QStringLiteral( "_v14_normals" ) );
+  const QString common = setting( QStringLiteral( "parammodeler/ptv3RegressionSuffix" ),
+                                  QStringLiteral( "_v14_normals" ) );
+  if ( !primitiveType.isEmpty() &&
+       common == QStringLiteral( "_v14_normals" ) &&
+       isPtv3BboxResidualV15Class( primitiveType ) )
+  {
+    return ptv3BboxResidualDefaultSuffix;
+  }
+  return common;
 }
 
 // ------------------------------------------------------------------
@@ -327,7 +333,6 @@ QString classifyScript( PointNetBackend backend )
   {
     case PointNetBackend::PointNet:  return base + QStringLiteral( "pointnet_simple/main.py" );
     case PointNetBackend::PointNeXt: return base + QStringLiteral( "pointnext_simple/main.py" );
-    case PointNetBackend::PCT:       return base + QStringLiteral( "pct_simple/main.py" );
     case PointNetBackend::PTv3:      return base + QStringLiteral( "ptv3_simple/main.py" );
     default:                         return base + QStringLiteral( "pointnet2_simple/main.py" );
   }
@@ -340,7 +345,6 @@ QString classifyLogDir( PointNetBackend backend )
   {
     case PointNetBackend::PointNet:  return base + QStringLiteral( "pointnet_simple/logs/pointnet_aug_roof_guard_v1" );
     case PointNetBackend::PointNeXt: return base + QStringLiteral( "pointnext_simple/logs/" ) + classifyModelName();
-    case PointNetBackend::PCT:       return pctClassifyLogDir();
     case PointNetBackend::PTv3:      return ptv3ClassifyLogDir();
     default:                         return base + QStringLiteral( "pointnet2_simple/logs/pointnet2_cls_auxdata_250" );
   }
@@ -355,8 +359,6 @@ QString regressionScript( PointNetBackend backend )
   const QString base = pointnetBaseDir();
   if ( backend == PointNetBackend::PointNeXt )
     return base + QStringLiteral( "pointnext_simple/main_reg.py" );
-  if ( backend == PointNetBackend::PCT )
-    return base + QStringLiteral( "pct_simple/main_reg.py" );
   if ( backend == PointNetBackend::PTv3 )
     return base + QStringLiteral( "ptv3_simple/main_reg.py" );
   return base + QStringLiteral( "pointnet2_simple/main_reg.py" );
@@ -367,8 +369,6 @@ QString regressionLogBase( PointNetBackend backend )
   const QString base = pointnetBaseDir();
   if ( backend == PointNetBackend::PointNeXt )
     return base + QStringLiteral( "pointnext_simple/logs/" );
-  if ( backend == PointNetBackend::PCT )
-    return base + QStringLiteral( "pct_simple/logs/" );
   if ( backend == PointNetBackend::PTv3 )
     return base + QStringLiteral( "ptv3_simple/logs/" );
   return base + QStringLiteral( "pointnet2_simple/logs/" );
@@ -410,8 +410,6 @@ void showSettingsDialog( QWidget *parent )
   const QString curPtv3ServerProfile = ptv3ServerProfile();
   const QString curBase     = pointnetBaseDir();
   const QString curDataset  = datasetsBaseDir();
-  const QString curPctClsLog = pctClassifyLogDir();
-  const QString curPctSuffix = pctRegressionSuffix();
   const QString curPtv3ClsLog = ptv3ClassifyLogDir();
   const QString curPtv3Suffix = ptv3RegressionSuffix();
   const QString curPtv3TowerSuffix = ptv3TowerRegressionSuffix();
@@ -428,8 +426,6 @@ void showSettingsDialog( QWidget *parent )
   auto *edtPtv3TailscaleServer = new QLineEdit( curPtv3TailscaleServer, &dlg );
   auto *edtBase     = new QLineEdit( curBase, &dlg );
   auto *edtDataset  = new QLineEdit( curDataset, &dlg );
-  auto *edtPctClsLog = new QLineEdit( curPctClsLog, &dlg );
-  auto *edtPctSuffix = new QLineEdit( curPctSuffix, &dlg );
   auto *edtPtv3ClsLog = new QLineEdit( curPtv3ClsLog, &dlg );
   auto *edtPtv3Suffix = new QLineEdit( curPtv3Suffix, &dlg );
   auto *edtPtv3TowerSuffix = new QLineEdit( curPtv3TowerSuffix, &dlg );
@@ -486,24 +482,13 @@ void showSettingsDialog( QWidget *parent )
   }
   {
     auto *hb = new QHBoxLayout;
-    hb->addWidget( edtPctClsLog );
-    hb->addWidget( makeBrowse( edtPctClsLog, true ) );
-    form->addRow( QStringLiteral( "PCT 分类模型目录:" ), hb );
-    form->addRow( QStringLiteral( "PCT 回归默认后缀:" ), edtPctSuffix );
-    auto *pctHint = new QLabel(
-      QStringLiteral( "  作为兜底后缀使用；PCT 会优先按基元类型选择 v4/v5/v6 最佳模型。" ), &dlg );
-    pctHint->setStyleSheet( QStringLiteral( "color: #888; font-size: 11px;" ) );
-    form->addRow( QString(), pctHint );
-  }
-  {
-    auto *hb = new QHBoxLayout;
     hb->addWidget( edtPtv3ClsLog );
     hb->addWidget( makeBrowse( edtPtv3ClsLog, true ) );
     form->addRow( QStringLiteral( "PTv3 分类模型目录:" ), hb );
     form->addRow( QStringLiteral( "PTv3 通用回归后缀:" ), edtPtv3Suffix );
     form->addRow( QStringLiteral( "PTv3 曲面顶圆屋后缀:" ), edtPtv3TowerSuffix );
     auto *ptv3Hint = new QLabel(
-      QStringLiteral( "  曲面顶圆屋优先使用单独后缀，留空跟随通用后缀。本机和远程均按 ptv3_reg_<类别短名><后缀> 选择模型；远程服务需支持 model_suffix。" ), &dlg );
+      QStringLiteral( "  通用后缀为 _v14_normals 时，矩形平顶/四坡尖顶/平顶四坡/内凹平顶四类自动路由至 _v15_normals；曲面顶圆屋优先使用单独后缀，留空跟随通用后缀。" ), &dlg );
     ptv3Hint->setTextFormat( Qt::PlainText );
     ptv3Hint->setWordWrap( true );
     ptv3Hint->setStyleSheet( QStringLiteral( "color: #888; font-size: 11px;" ) );
@@ -523,8 +508,6 @@ void showSettingsDialog( QWidget *parent )
     edtPtv3TailscaleServer->setText( QStringLiteral( "http://100.70.215.84:8008" ) );
     edtBase->setText(      QStringLiteral( "E:/pointnet" ) );
     edtDataset->setText(   QStringLiteral( "E:/pointnet/datasets_aug" ) );
-    edtPctClsLog->setText( QStringLiteral( "E:/pointnet/pct_simple/logs/pct_cls_v4" ) );
-    edtPctSuffix->setText( QStringLiteral( "_v4_normals" ) );
     edtPtv3ClsLog->setText( QStringLiteral( "E:/pointnet/ptv3_simple/logs/ptv3_cls_v16" ) );
     edtPtv3Suffix->setText( QStringLiteral( "_v14_normals" ) );
     edtPtv3TowerSuffix->setText( ptv3TowerDefaultSuffix );
@@ -546,8 +529,6 @@ void showSettingsDialog( QWidget *parent )
     s.setValue( QStringLiteral( "parammodeler/ptv3TailscaleServerUrl" ), edtPtv3TailscaleServer->text() );
     s.setValue( QStringLiteral( "parammodeler/pointnetBase" ),         edtBase->text() );
     s.setValue( QStringLiteral( "parammodeler/datasetsBase" ),         edtDataset->text() );
-    s.setValue( QStringLiteral( "parammodeler/pctClassifyLogDir" ),    edtPctClsLog->text() );
-    s.setValue( QStringLiteral( "parammodeler/pctRegressionSuffix" ),   edtPctSuffix->text() );
     s.setValue( QStringLiteral( "parammodeler/ptv3ClassifyLogDir" ),    edtPtv3ClsLog->text() );
     s.setValue( QStringLiteral( "parammodeler/ptv3RegressionSuffix" ),   edtPtv3Suffix->text() );
     s.setValue( QStringLiteral( "parammodeler/ptv3TowerRegressionSuffix" ), edtPtv3TowerSuffix->text().trimmed() );

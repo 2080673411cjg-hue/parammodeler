@@ -32,7 +32,7 @@
 static const QString sName = QObject::tr( "Parametric Modeler" );
 static const QString sDescription = QObject::tr( "Generate 3D building models from parameters" );
 static const QString sCategory = QObject::tr( "3D" );
-static const QString sPluginVersion = QStringLiteral( "Version 2.6.0" );
+static const QString sPluginVersion = QStringLiteral( "Version 2.6.1" );
 static const QgisPlugin::PluginType sPluginType = QgisPlugin::UI;
 static const QString sPluginIcon = QStringLiteral( ":/parammodeler/plugin_icon.png" );
 // ========================================================================
@@ -74,15 +74,24 @@ void ParamModeler::initGui()
 // 卸载插件
 void ParamModeler::unload()
 {
+  if ( mDock )
+  {
+    if ( mIface )
+      mIface->removeDockWidget( mDock );
+    delete mDock.data();
+    mDock = nullptr;
+  }
   if ( mAction )
   {
-    mIface->removePluginMenu( tr( "Parametric Modeler" ), mAction );
-    mIface->removeToolBarIcon( mAction );
+    if ( mIface )
+    {
+      mIface->removePluginMenu( tr( "Parametric Modeler" ), mAction );
+      mIface->removeToolBarIcon( mAction );
+    }
     delete mAction;
     mAction = nullptr;
   }
   QCoreApplication::removeTranslator( &mTranslator );
-  // mDock 不 delete（QGIS 管理）
 }
 // 点击插件按钮
 void ParamModeler::showOrHide()

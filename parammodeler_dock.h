@@ -195,13 +195,16 @@ private:
   void initConnections();
   void initPreview();
   void initPointNet();
+  void alignParameterAndTransformRows();
+  void syncParameterLabelWidths();
 
   void schedulePreviewUpdate();
   void scheduleFitEvaluation();
   void updateFitEvaluation();
   void showFitEvaluationDetails();
   void showFaceFitView();
-  void updateFaceFitView( const QMatrix4x4 &pose, const QVector<bool> &surfaceFit );
+  void showAutoFineTuneDialog();
+  void updateFaceFitView( const QMatrix4x4 &pose, const QVector<int> &fitBuckets );
   void resetFitEvaluation();
   void randomizeCurrentPrimitiveParams( bool refreshPreview, bool randomizePose = false, int scaleBand = -1 );
   bool loadPointCloudToQGIS3D( const QString &filePath, bool showMessage );
@@ -332,6 +335,8 @@ private:
   void startTranslate3D( bool fitCorner );
 
   QPushButton *m_fineTune3DBtn = nullptr;
+  QPushButton *m_autoFineTuneBtn = nullptr;
+  QPointer<QDialog> m_autoFineTuneDialog;
   QPointer<ParamModelerFineTune3DTool> m_fineTune3DTool;
   void toggleFineTune3D();
   void stopFineTune3D();
