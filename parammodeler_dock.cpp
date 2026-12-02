@@ -250,6 +250,9 @@ ParamModelerDock::~ParamModelerDock()
     m_fitTimer->stop();
   if ( m_previewTimer )
     m_previewTimer->stop();
+  delete m_autoFineTuneDialog.data();
+  delete m_fitDetailsDialog.data();
+  delete m_faceFitDialog.data();
   m_fitCloudPoints.clear();
   m_displayFitPoints.clear();
   m_fitBaseline.clear();
@@ -572,22 +575,24 @@ void ParamModelerDock::initConnections()
       tr( "Plugin usage" ),
       tr( "Basic workflow:\n"
           "1. Load an input point cloud.\n"
-          "2. Open Model classification and parameter fitting and classify the point cloud. Choose a building type from the candidates.\n"
+          "2. Open Model classification and parameter fitting (PTv3) and classify the point cloud. Choose a building type from the candidates.\n"
           "3. Use Fit and align to load the model and point cloud into 3D and apply automatic alignment.\n"
-          "4. Use Align in 3D for point picking, or Fit corner from three faces... for missing-corner cases.\n"
-          "5. Fine-tune parameters, position and rotation in the main panel.\n"
-          "6. Export model files or Current evaluation CSV from the Export menu.\n\n"
-          "Fine tuning:\n"
-          "- IndentedCuboid automatically aligns the inner top-left corner after outer alignment; inner length, width and depth keep their estimated values.\n"
-          "- Adjusting inner length or width keeps this corner fixed and moves the opposite edge, up to the outer boundary.\n"
-          "- Height arrows select the fixed end; the inner recess depth defaults to keeping its top rim fixed.\n\n"
+          "4. Refine placement with Align in 3D (point picking, anchor selection, or Fit corner from three faces...) if needed.\n"
+          "5. Fine-tune dimensions and pose in the main panel or via 2D face fit, 3D fine-tune, and Auto fine-tune.\n"
+          "6. Export model files or Current evaluation CSV... from the Export menu.\n\n"
+          "Fine-tuning tools:\n"
+          "- Main panel: Adjust sliders/spinboxes; arrows on dimension rows select the fixed end. RecessedRoofHouse aligns the inner top-left corner independently and keeps it fixed during inner length/width edits (recess depth defaults to keeping its top rim fixed). Reset prediction restores the last DL result.\n"
+          "- 2D face fit: View top and two orthogonal side slices, drag edges/handles, scroll to nudge, and undo step by step.\n"
+          "- 3D fine-tune: Drag or hover-scroll orange 3D handles directly in the 3D view (the opposite purple anchor edge stays fixed); press Ctrl+Z to undo or Esc to exit.\n"
+          "- Auto fine-tune (Simulated Annealing): Optimize one selected parameter with automatic fixed-end selection and a live RMSE convergence curve.\n\n"
+          "Menu overview:\n"
+          "- Scene: Load current model/point cloud, toggle Wireframe, open Fit statistics and tolerance..., or clear plugin layers.\n"
+          "- Align and Fine-tune: Align in 3D submenu (Pick point to align, Fit corner from three faces..., Anchor point; also on right-click of the Align in 3D button) and Fine-tune submenu (2D face fit, 3D fine-tune, Auto fine-tune).\n"
+          "- Export / Dataset / Help: Export meshes (OBJ/STL), sampled point clouds (PLY/TXT), JSON or evaluation CSV, manage training datasets, and open this guide.\n\n"
           "Notes:\n"
-          "- Geometry correction is optional parameter refinement, disabled by default; automatic alignment works with it disabled.\n"
-          "- FourStageRoundTower uses the full point-cloud extent to estimate its horizontal center.\n"
-          "- Tower middle rise is measured in metres above the straight slope at the radial midpoint, up to one quarter of middle height; old bulge checkpoints require retraining.\n"
-          "- Wireframe helps compare the model with the point cloud.\n"
-          "- Reset prediction restores the last deep-learning parameter result.\n"
-          "- Three-face fitting moves the model only; it does not resize or rotate it." )
+          "- During fine-tuning, point-cloud colors use an 8-level gradient (green -> yellow -> orange -> red) based on distance relative to tolerance.\n"
+          "- Three-face fitting moves the model only; it does not resize or rotate it.\n"
+          "- CurvedRoofRoundHouse estimates its horizontal center from full extent, and middle rise is measured in metres above the straight slope at the radial midpoint (up to 1/4 of middle height)." )
     );
   } );
   connect( ui->actPLY, &QAction::triggered, this, &ParamModelerDock::onExportPLYClicked );
@@ -828,8 +833,14 @@ void ParamModelerDock::initPointNet()
   ui->layoutAlignmentButtons->addWidget( m_fineTune3DBtn, 1 );
   ui->layoutAlignmentButtons->addWidget( m_autoFineTuneBtn, 1 );
 
-  // 高级 3D 对齐菜单（保留锚点设置与三面拟合角点，接入「场景」菜单及「3D 对齐」右键菜单）
-  auto *alignMenu = new QMenu( tr( "More 3D alignment options" ), this );
+  // 「对齐与微调」一级菜单：3D 对齐子菜单 + 微调子菜单（含二维微调、三维微调、自动微调）
+  auto *alignMenu = new QMenu( tr( "Align in 3D" ), this );
+  alignMenu->setIcon( QgsApplication::getThemeIcon( QStringLiteral( "/3d.svg" ) ) );
+  QAction *align3DAction = alignMenu->addAction( QgsApplication::getThemeIcon( QStringLiteral( "/3d.svg" ) ), tr( "Pick point to align" ) );
+  connect( align3DAction, &QAction::triggered, this, &ParamModelerDock::startManualTranslate3D );
+  auto *fitCornerAction = alignMenu->addAction( tr( "Fit corner from three faces..." ) );
+  fitCornerAction->setToolTip( tr( "Available for Cuboid, TruncatedPyramidRoof, LHouse and IndentedCuboid. Select two walls and the flat top, then confirm the virtual corner." ) );
+  alignMenu->addSeparator();
   auto *anchorMenu = alignMenu->addMenu( tr( "Anchor point" ) );
   auto *anchorGroup = new QActionGroup( anchorMenu );
   anchorGroup->setExclusive( true );
@@ -853,9 +864,6 @@ void ParamModelerDock::initPointNet()
   addAnchorAction( tr( "Top min X / max Y" ), AnchorPointMode::TopMinMax );
   addAnchorAction( tr( "Top max X / max Y" ), AnchorPointMode::TopMaxMax );
   addAnchorAction( tr( "Top center" ), AnchorPointMode::TopCenter );
-  alignMenu->addSeparator();
-  auto *fitCornerAction = alignMenu->addAction( tr( "Fit corner from three faces..." ) );
-  fitCornerAction->setToolTip( tr( "Available for Cuboid, TruncatedPyramidRoof, LHouse and IndentedCuboid. Select two walls and the flat top, then confirm the virtual corner." ) );
   alignMenu->setToolTipsVisible( true );
   connect( alignMenu, &QMenu::aboutToShow, this, [this, fitCornerAction] {
     const QString type = this->primitiveType();
@@ -873,27 +881,31 @@ void ParamModelerDock::initPointNet()
     alignMenu->exec( m_manualTranslate3DBtn->mapToGlobal( pos ) );
   } );
 
-  // 将 3D 对齐、二维微调、三维微调、自动微调及线框模式加入「场景」菜单
-  ui->menuLoad3D->addSeparator();
-  QAction *align3DAction = ui->menuLoad3D->addAction( QgsApplication::getThemeIcon( QStringLiteral( "/3d.svg" ) ), tr( "Align in 3D" ) );
-  connect( align3DAction, &QAction::triggered, this, &ParamModelerDock::startManualTranslate3D );
-  ui->menuLoad3D->addMenu( alignMenu );
-  QAction *faceFitAction = ui->menuLoad3D->addAction( QgsApplication::getThemeIcon( QStringLiteral( "/mActionScaleFeature.svg" ) ), tr( "2D face fit" ) );
+  auto *fineTuneMenu = new QMenu( tr( "Fine-tune" ), this );
+  fineTuneMenu->setIcon( QgsApplication::getThemeIcon( QStringLiteral( "/mActionVertexTool.svg" ) ) );
+  QAction *faceFitAction = fineTuneMenu->addAction( QgsApplication::getThemeIcon( QStringLiteral( "/mActionScaleFeature.svg" ) ), tr( "2D face fit" ) );
   connect( faceFitAction, &QAction::triggered, this, &ParamModelerDock::showFaceFitView );
-  QAction *fineTune3DAction = ui->menuLoad3D->addAction( QgsApplication::getThemeIcon( QStringLiteral( "/mActionVertexTool.svg" ) ), tr( "3D fine-tune" ) );
+  QAction *fineTune3DAction = fineTuneMenu->addAction( QgsApplication::getThemeIcon( QStringLiteral( "/mActionVertexTool.svg" ) ), tr( "3D fine-tune" ) );
   fineTune3DAction->setCheckable( true );
   connect( fineTune3DAction, &QAction::triggered, this, &ParamModelerDock::toggleFineTune3D );
   connect( m_fineTune3DBtn, &QPushButton::toggled, fineTune3DAction, &QAction::setChecked );
-  QAction *autoFineTuneAction = ui->menuLoad3D->addAction( QgsApplication::getThemeIcon( QStringLiteral( "/mActionOptions.svg" ) ), tr( "Auto fine-tune (Simulated Annealing)..." ) );
+  QAction *autoFineTuneAction = fineTuneMenu->addAction( QgsApplication::getThemeIcon( QStringLiteral( "/mActionOptions.svg" ) ), tr( "Auto fine-tune (Simulated Annealing)..." ) );
   connect( autoFineTuneAction, &QAction::triggered, this, &ParamModelerDock::showAutoFineTuneDialog );
-  ui->menuLoad3D->addSeparator();
-  QAction *wireframeAction = ui->menuLoad3D->addAction( tr( "Wireframe" ) );
+
+  ui->menuAlignFineTune->addMenu( alignMenu );
+  ui->menuAlignFineTune->addMenu( fineTuneMenu );
+
+  // 「场景」菜单保留视图检查项（线框模式、拟合统计与容差），插在清理动作之前
+  auto *wireframeAction = new QAction( tr( "Wireframe" ), this );
   wireframeAction->setCheckable( true );
   wireframeAction->setChecked( mWireframeModeCheckBox->isChecked() );
   connect( wireframeAction, &QAction::toggled, mWireframeModeCheckBox, &QCheckBox::setChecked );
   connect( mWireframeModeCheckBox, &QCheckBox::toggled, wireframeAction, &QAction::setChecked );
-  QAction *fitStatisticsAction = ui->menuLoad3D->addAction( tr( "Fit statistics and tolerance..." ) );
+  ui->menuLoad3D->insertAction( ui->actClear3D, wireframeAction );
+  auto *fitStatisticsAction = new QAction( tr( "Fit statistics and tolerance..." ), this );
   connect( fitStatisticsAction, &QAction::triggered, this, &ParamModelerDock::showFitEvaluationDetails );
+  ui->menuLoad3D->insertAction( ui->actClear3D, fitStatisticsAction );
+  ui->menuLoad3D->insertSeparator( ui->actClear3D );
 
   // DL预测值复位按钮：一键将所有参数恢复到深度学习推理结果
   m_resetAnchorBtn = new QPushButton( tr( "Reset prediction" ), this );
@@ -1112,7 +1124,10 @@ void ParamModelerDock::syncParameterLabelWidths()
 void ParamModelerDock::onPrimitiveChanged( const QString &prim )
 {
   if ( prim != m_currentPrimitive )
+  {
     m_fitBaseline.clear();
+    clearAutoFineTuneHistory();
+  }
   stopManualTranslate3D();
   clearAnchorLock();
   QString dbg = QString( "[ParamModeler] primitive changed: %1 -> %2\n" ).arg( m_currentPrimitive ).arg( prim );
@@ -1199,6 +1214,7 @@ void ParamModelerDock::onPrimitiveChanged( const QString &prim )
 // ======================= Random Parameters ===================
 void ParamModelerDock::onRandomizeCurrentPrimitive()
 {
+  clearAutoFineTuneHistory();
   randomizeCurrentPrimitiveParams( true );
 }
 

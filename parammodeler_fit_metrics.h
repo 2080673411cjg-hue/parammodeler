@@ -406,8 +406,42 @@ enum class AnnealingFixedMode
   KeepLowerEndFixed = 0,
   KeepUpperEndFixed = 1,
   KeepCenterFixed = 2,
-  AutoBestEnd = 3
+  AutoBestEnd = 3,
+  AlternateBothEnds = 4
 };
+
+inline bool computeAxialQuantiles( const QVector<QVector3D> &points, const QVector3D &unitAxis,
+                                   double &outLow, double &outHigh )
+{
+  if ( unitAxis.lengthSquared() < 1e-8f )
+    return false;
+  std::vector<double> proj;
+  proj.reserve( points.size() );
+  for ( const QVector3D &p : points )
+  {
+    if ( std::isfinite( p.x() ) && std::isfinite( p.y() ) && std::isfinite( p.z() ) )
+      proj.push_back( static_cast<double>( QVector3D::dotProduct( p, unitAxis ) ) );
+  }
+  if ( proj.size() < 4 )
+    return false;
+  std::sort( proj.begin(), proj.end() );
+  const size_t n = proj.size();
+  const size_t loIdx = std::min( n - 1, static_cast<size_t>( std::floor( 0.005 * static_cast<double>( n - 1 ) ) ) );
+  const size_t hiIdx = std::min( n - 1, static_cast<size_t>( std::ceil( 0.995 * static_cast<double>( n - 1 ) ) ) );
+  outLow = proj[loIdx];
+  outHigh = proj[hiIdx];
+  return true;
+}
+
+inline double axialOverhangPenalty( double modelOriginProj, double modelSpan,
+                                    double cloudLow, double cloudHigh, double tolerance )
+{
+  const double safeTol = std::max( 1e-4, std::isfinite( tolerance ) && tolerance > 0.0 ? tolerance : 0.10 );
+  const double deadzone = 0.5 * safeTol;
+  const double overLow = std::max( 0.0, cloudLow - modelOriginProj - deadzone );
+  const double overHigh = std::max( 0.0, ( modelOriginProj + modelSpan ) - cloudHigh - deadzone );
+  return 0.20 * ( overLow + overHigh ) / safeTol;
+}
 
 inline double annealingEnergy( const Metrics &m, double tolerance, AnnealingObjective objective )
 {

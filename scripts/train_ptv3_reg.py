@@ -180,6 +180,16 @@ def commands(args, recipe):
         train += ["--spatial_pyramid"]
     if getattr(args, "coupled_geom_loss_weight", 0.0) > 0:
         train += ["--coupled_geom_loss_weight", str(args.coupled_geom_loss_weight)]
+    if getattr(args, "part_align_loss_weight", 0.0) > 0 and name in (
+        "RecessedRoofHouse", "LShapedHouse", "FlatTopHipRoofHouse",
+        "GableRoofHouse", "ShortRidgeHipRoofHouse",
+    ):
+        train += ["--part_align_loss_weight", str(args.part_align_loss_weight)]
+    if getattr(args, "surface_align_loss_weight", 0.0) > 0 and getattr(args, "canonical_align", False) and (
+        name in ("RecessedRoofHouse", "FlatTopHipRoofHouse", "GableRoofHouse")
+        or (name == "LShapedHouse" and getattr(args, "lhouse_canonical", False))
+    ):
+        train += ["--surface_align_loss_weight", str(args.surface_align_loss_weight)]
     if getattr(args, "net_canonical_align", False) and (
         name == "AngledGableHouse"
         or (name == "LShapedHouse" and not getattr(args, "lhouse_canonical", False))
@@ -238,6 +248,10 @@ def main():
                         help="Enable 2x2 XY quadrant + 4 Z-height layer spatial pyramid residual pooling.")
     parser.add_argument("--coupled_geom_loss_weight", type=float, default=0.0,
                         help="Weight for differentiable coupled physical geometry node loss (default: 0).")
+    parser.add_argument("--part_align_loss_weight", type=float, default=0.0,
+                        help="Weight for differentiable local-part 2D/3D GIoU alignment loss on supported classes (default: 0).")
+    parser.add_argument("--surface_align_loss_weight", type=float, default=0.0,
+                        help="Weight for focal point-to-surface alignment loss on supported canonical classes (default: 0).")
     parser.add_argument("--net_canonical_align", action=argparse.BooleanOptionalAction, default=False,
                         help="Enable internal XY minimum-area bounding box alignment for unaligned classes (LShapedHouse, AngledGableHouse).")
     parser.add_argument("--lhouse_robust_bbox", action="store_true",
@@ -282,6 +296,12 @@ def main():
         parser.error("--bbox_residual_physical_aux requires --canonical_align")
     if not math.isfinite(args.wall_dropout_prob) or not (0.0 <= args.wall_dropout_prob < 1.0):
         parser.error("--wall_dropout_prob must be in [0.0, 1.0)")
+    if not math.isfinite(args.part_align_loss_weight) or args.part_align_loss_weight < 0:
+        parser.error("--part_align_loss_weight must be finite and non-negative")
+    if not math.isfinite(args.surface_align_loss_weight) or args.surface_align_loss_weight < 0:
+        parser.error("--surface_align_loss_weight must be finite and non-negative")
+    if args.surface_align_loss_weight > 0 and not args.canonical_align:
+        parser.error("--surface_align_loss_weight requires --canonical_align")
     if args.asym_ridge_symmetry_180 and not any(r[0] == "ShortRidgeHipRoofHouse" for r in selected):
         parser.error("--asym_ridge_symmetry_180 requires AsymmetricGableHouse in --classes")
     if args.gabled_ridge_symmetry_180 and not any(r[0] == "GableRoofHouse" for r in selected):

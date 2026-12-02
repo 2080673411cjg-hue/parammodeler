@@ -163,5 +163,70 @@ int main()
   assert( std::abs( cauchyAnnealingDelta( 0.5, 0.5, 2.0 ) ) < 1e-6 );
   assert( cauchyAnnealingDelta( 0.9, 0.5, 2.0 ) > 0.0 );
   assert( cauchyAnnealingDelta( 0.1, 0.5, 2.0 ) < 0.0 );
-  std::cout << "Simulated annealing helpers PASS\n";
+
+  // Verify axial quantiles, overhang penalty, and two-end alternating recovery on a doubly misaligned cuboid.
+  auto makeBox = []( float L, float W, float H ) {
+    MeshData b;
+    b.addQuad( { 0, 0, 0 }, { 0, W, 0 }, { L, W, 0 }, { L, 0, 0 } );
+    b.addQuad( { 0, 0, H }, { L, 0, H }, { L, W, H }, { 0, W, H } );
+    b.addQuad( { 0, 0, 0 }, { L, 0, 0 }, { L, 0, H }, { 0, 0, H } );
+    b.addQuad( { L, 0, 0 }, { L, W, 0 }, { L, W, H }, { L, 0, H } );
+    b.addQuad( { L, W, 0 }, { 0, W, 0 }, { 0, W, H }, { L, W, H } );
+    b.addQuad( { 0, W, 0 }, { 0, 0, 0 }, { 0, 0, H }, { 0, W, H } );
+    return b;
+  };
+  QVector<QVector3D> trueCloud;
+  for ( int i = 0; i <= 20; ++i )
+  {
+    const float x = 1.0f + 10.0f * ( i / 20.0f );
+    trueCloud.append( { x, 0.0f, 3.0f } );
+    trueCloud.append( { x, 6.0f, 3.0f } );
+  }
+  for ( int j = 0; j <= 12; ++j )
+  {
+    const float y = 6.0f * ( j / 12.0f );
+    trueCloud.append( { 1.0f, y, 1.5f } );
+    trueCloud.append( { 11.0f, y, 1.5f } );
+  }
+  double axialLow = 0.0, axialHigh = 0.0;
+  assert( computeAxialQuantiles( trueCloud, { 1, 0, 0 }, axialLow, axialHigh ) );
+  assert( axialLow >= 0.99 && axialLow <= 1.05 && axialHigh >= 10.95 && axialHigh <= 11.01 );
+  near( axialOverhangPenalty( 1.0, 10.0, axialLow, axialHigh, 0.1 ), 0.0 );
+  assert( axialOverhangPenalty( 1.0, 11.5, axialLow, axialHigh, 0.1 ) > 1.0 );
+
+  // Initial state has BOTH ends misaligned: tx=1.6 (off by +0.6m) and L=8.4 (right end at 10.0 vs true 11.0).
+  double curTx = 1.6, curL = 8.4;
+  auto scoreBox = [&]( double tx, double len ) {
+    QMatrix4x4 p;
+    p.translate( static_cast<float>( tx ), 0.0f, 0.0f );
+    const Metrics m = evaluate( makeBox( static_cast<float>( len ), 6.0f, 3.0f ), trueCloud, p, 0.1 );
+    return annealingEnergy( m, 0.1, AnnealingObjective::HybridRmseAndFit ) +
+           axialOverhangPenalty( tx, len, axialLow, axialHigh, 0.1 );
+  };
+  double bestE = scoreBox( curTx, curL );
+  // Single-end scan (lower fixed) cannot repair the misaligned left wall (tx=1.6 != 1.0).
+  double singleBestL = curL, singleBestE = bestE;
+  for ( int step = -25; step <= 25; ++step )
+  {
+    const double candL = 8.4 + step * 0.2;
+    if ( candL <= 1.0 ) continue;
+    const double e = scoreBox( curTx, candL );
+    if ( e < singleBestE ) { singleBestE = e; singleBestL = candL; }
+  }
+  assert( singleBestE > 0.5 );
+
+  // Pass 1: Fix left end (curTx=1.6), sweep length to align right wall to 11.0.
+  double bestL = singleBestL, bestTx = curTx;
+  bestE = singleBestE;
+  // Pass 2: Fix right end (bestTx + bestL), adjust length & curTx together to align left wall to 1.0.
+  const double anchoredRight = bestTx + bestL;
+  for ( int step = -25; step <= 25; ++step )
+  {
+    const double candL = std::max( 1.0, bestL + step * 0.2 );
+    const double candTx = anchoredRight - candL;
+    const double e = scoreBox( candTx, candL );
+    if ( e < bestE ) { bestE = e; bestL = candL; bestTx = candTx; }
+  }
+  assert( bestE < 0.05 && std::abs( bestTx - 1.0 ) < 0.25 && std::abs( bestL - 10.0 ) < 0.25 );
+  std::cout << "Simulated annealing helpers and two-end alternating PASS\n";
 }

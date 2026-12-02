@@ -57,6 +57,9 @@ Tolerance: %6 | N: %7</source><translation>初始 → 当前（场景坐标单�
     <message><source>Inside/outside unavailable: open mesh</source><translation>内外比例不可用：模型未封闭</translation></message>
     <message><source>Fit statistics and tolerance...</source><translation>拟合统计与容差...</translation></message>
     <message><source>Fit statistics</source><translation>拟合统计</translation></message>
+    <message><source>Align and Fine-tune</source><translation>对齐与微调</translation></message>
+    <message><source>Pick point to align</source><translation>3D 点选对齐</translation></message>
+    <message><source>Fine-tune</source><translation>微调</translation></message>
     <message><source>2D face fit</source><translation>二维微调</translation></message>
     <message><source>3D fine-tune</source><translation>三维微调</translation></message>
     <message><source>Auto fine-tune</source><translation>自动微调</translation></message>
@@ -66,10 +69,13 @@ Tolerance: %6 | N: %7</source><translation>初始 → 当前（场景坐标单�
     <message><source>Load a model and its point cloud into the 3D view first.</source><translation>请先将模型及其点云加载到三维视图中。</translation></message>
     <message><source>Target parameter:</source><translation>微调参数：</translation></message>
     <message><source>Fixed end:</source><translation>固定端选择：</translation></message>
+    <message><source>Alternate both ends (calibrate both ends &amp; size, Recommended)</source><translation>两端交替退火（同时校准两端与尺寸，推荐）</translation></message>
+    <message><source>Auto-select single fixed end</source><translation>自动探测单侧固定端</translation></message>
     <message><source>Auto-select best fixed end (Recommended)</source><translation>自动探测最优固定端（推荐）</translation></message>
     <message><source>Keep lower/left/bottom end fixed</source><translation>保持下端 / 左端 / 底端不动</translation></message>
     <message><source>Keep upper/right/top end fixed</source><translation>保持上端 / 右端 / 顶端不动</translation></message>
     <message><source>Keep center fixed (symmetric resize)</source><translation>保持中心不动（双向对称伸缩）</translation></message>
+    <message><source>Symmetric / local parameter (keep center or base fixed)</source><translation>对称 / 局部参数（保持中心或基准不变）</translation></message>
     <message><source>RMSE convergence curve (shown during annealing)</source><translation>RMSE 退火收敛曲线（点击“开始退火微调”后实时绘制）</translation></message>
     <message><source>Green: Best RMSE</source><translation>绿线：当前最优 RMSE</translation></message>
     <message><source>Orange: Trial RMSE</source><translation>橙线：退火试探 RMSE</translation></message>
@@ -84,6 +90,9 @@ Tolerance: %6 | N: %7</source><translation>初始 → 当前（场景坐标单�
     <message><source>Restore before tune</source><translation>恢复微调前</translation></message>
     <message><source>Close</source><translation>关闭</translation></message>
     <message><source>Current %1 = %2 | 3D RMSE: %3 | Surface fit: %4%</source><translation>当前 %1 = %2 | 三维 RMSE：%3 | 表面贴合率：%4%</translation></message>
+    <message><source>[1/3 Fix first end] </source><translation>[1/3 固定首端退火] </translation></message>
+    <message><source>[2/3 Switch fixed end] </source><translation>[2/3 反转固定端退火] </translation></message>
+    <message><source>[3/3 Bidirectional polish] </source><translation>[3/3 双向精细抛光] </translation></message>
     <message><source>Annealing step %1/%2 (T = %3)</source><translation>正在退火迭代 %1/%2（温度 T = %3）</translation></message>
     <message><source>Simulated annealing finished (%1/%2 steps) — applied best value</source><translation>模拟退火完成（%1/%2 步）—— 已自动应用最优参数</translation></message>
     <message><source>Simulated annealing stopped at step %1/%2 — applied best value so far</source><translation>模拟退火已在第 %1/%2 步停止 —— 已应用当前最优参数</translation></message>
@@ -1161,44 +1170,50 @@ Parameters applied to main panel.</source>
         <location filename="../parammodeler_dock.cpp" line="866"/>
         <source>Basic workflow:
 1. Load an input point cloud.
-2. Open Model classification and parameter fitting and classify the point cloud. Choose a building type from the candidates.
+2. Open Model classification and parameter fitting (PTv3) and classify the point cloud. Choose a building type from the candidates.
 3. Use Fit and align to load the model and point cloud into 3D and apply automatic alignment.
-4. Use Align in 3D for point picking, or Fit corner from three faces... for missing-corner cases.
-5. Fine-tune parameters, position and rotation in the main panel.
-6. Export model files or Current evaluation CSV from the Export menu.
+4. Refine placement with Align in 3D (point picking, anchor selection, or Fit corner from three faces...) if needed.
+5. Fine-tune dimensions and pose in the main panel or via 2D face fit, 3D fine-tune, and Auto fine-tune.
+6. Export model files or Current evaluation CSV... from the Export menu.
 
-Fine tuning:
-- IndentedCuboid automatically aligns the inner top-left corner after outer alignment; inner length, width and depth keep their estimated values.
-- Adjusting inner length or width keeps this corner fixed and moves the opposite edge, up to the outer boundary.
-- Height arrows select the fixed end; the inner recess depth defaults to keeping its top rim fixed.
+Fine-tuning tools:
+- Main panel: Adjust sliders/spinboxes; arrows on dimension rows select the fixed end. RecessedRoofHouse aligns the inner top-left corner independently and keeps it fixed during inner length/width edits (recess depth defaults to keeping its top rim fixed). Reset prediction restores the last DL result.
+- 2D face fit: View top and two orthogonal side slices, drag edges/handles, scroll to nudge, and undo step by step.
+- 3D fine-tune: Drag or hover-scroll orange 3D handles directly in the 3D view (the opposite purple anchor edge stays fixed); press Ctrl+Z to undo or Esc to exit.
+- Auto fine-tune (Simulated Annealing): Optimize one selected parameter with automatic fixed-end selection and a live RMSE convergence curve.
+
+Menu overview:
+- Scene: Load current model/point cloud, toggle Wireframe, open Fit statistics and tolerance..., or clear plugin layers.
+- Align and Fine-tune: Align in 3D submenu (Pick point to align, Fit corner from three faces..., Anchor point; also on right-click of the Align in 3D button) and Fine-tune submenu (2D face fit, 3D fine-tune, Auto fine-tune).
+- Export / Dataset / Help: Export meshes (OBJ/STL), sampled point clouds (PLY/TXT), JSON or evaluation CSV, manage training datasets, and open this guide.
 
 Notes:
-- Geometry correction is optional parameter refinement, disabled by default; automatic alignment works with it disabled.
-- FourStageRoundTower uses the full point-cloud extent to estimate its horizontal center.
-- Tower middle rise is measured in metres above the straight slope at the radial midpoint, up to one quarter of middle height; old bulge checkpoints require retraining.
-- Wireframe helps compare the model with the point cloud.
-- Reset prediction restores the last deep-learning parameter result.
-- Three-face fitting moves the model only; it does not resize or rotate it.</source>
+- During fine-tuning, point-cloud colors use an 8-level gradient (green -&gt; yellow -&gt; orange -&gt; red) based on distance relative to tolerance.
+- Three-face fitting moves the model only; it does not resize or rotate it.
+- CurvedRoofRoundHouse estimates its horizontal center from full extent, and middle rise is measured in metres above the straight slope at the radial midpoint (up to 1/4 of middle height).</source>
         <translation>基本流程：
 1. 加载输入点云。
-2. 打开“模型分类与参数拟合”，对点云分类，然后从候选中选择建筑类型。
+2. 打开“模型分类与参数拟合”（PTv3），对点云分类并从候选中选择建筑类型。
 3. 点击“拟合并对齐”，将模型和点云加载到 3D 场景并自动对齐。
-4. 使用“3D 对齐”点选目标点；角点缺失时使用“三面拟合角点...”。
-5. 在主面板中微调参数、位置和旋转。
-6. 从“导出”菜单导出模型文件或当前评估 CSV。
+4. 如有需要，使用“3D 对齐”（点选对齐、锚点设置或“三面拟合角点...”）调整模型位置。
+5. 在主面板中调整尺寸与位姿，或使用二维微调、三维微调、自动微调精细贴合。
+6. 从“导出”菜单导出模型成果或“当前评估 CSV...”。
 
-微调：
-- 凹陷长方体在外框对齐后，独立对齐内槽顶面左下角；内槽长宽和深度保留估计结果。
-- 调整内槽长度或宽度时，左下角固定，只移动另一端；增长到外框边界时停止。
-- 高度行的箭头选择固定端；内槽深度默认固定顶面开口边缘。
+微调工具：
+- 主面板微调：通过滑条与数值框调参，行尾方向箭头用于选择固定端；内凹式平顶房屋会独立对齐内槽顶面左上角并在调整内槽长宽时固定该角点（内槽深度默认固定顶面开口边缘）；点击“恢复预测”可还原最近一次深度学习结果。
+- 二维微调：提供顶视与两个正交侧视切片，可直接拖拽边线/控制柄、悬停滚轮微调并支持撤销。
+- 三维微调：在三维视图中直接拖拽或悬停滚轮调节橙色控制柄（对侧紫色锚定边保持不动），支持 Ctrl+Z 撤销与 Esc 退出。
+- 自动微调（模拟退火）：选定单个参数自动搜索最优拟合值，自动优选固定端并实时绘制 RMSE 收敛曲线。
+
+菜单结构：
+- 场景：加载当前模型与外部点云、切换“线框”、打开“拟合统计与容差...”或清除插件图层。
+- 对齐与微调：包含“3D 对齐”子菜单（3D 点选对齐、三面拟合角点...、锚点；也可右键点击主面板“3D 对齐”按钮呼出）与“微调”子菜单（二维微调、三维微调、自动微调）。
+- 导出 / 数据集 / 帮助：导出模型网格（OBJ/STL）、采样点云（PLY/TXT）、JSON 与评估 CSV，管理训练数据集以及查看本说明。
 
 说明：
-- 几何校正是可选的参数修正，默认关闭；自动对齐无需开启它。
-- 四段式圆塔使用点云完整轮廓估计水平中心。
-- 圆塔中段隆起高度以米计，指径向中点处高出直线坡面的高度，上限为中段高度的四分之一；旧鼓包权重需要重新训练。
-- 线框模式便于对比模型和点云。
-- 恢复预测会还原最近一次深度学习参数结果。
-- 三面拟合只移动模型，不会缩放或旋转模型。</translation>
+- 微调期间点云采用绿 → 黄 → 橙 → 红 8 档渐变色直观反映相对容差的距离误差。
+- 三面拟合角点只平移模型，不会缩放或旋转模型。
+- 带檐曲面顶圆屋使用点云完整轮廓估计水平中心；中段隆起高度以米计，指径向中点处高出直线坡面的高度（上限为中段高度的 1/4）。</translation>
     </message>
     <message>
         <location filename="../parammodeler_dock.cpp" line="1112"/>

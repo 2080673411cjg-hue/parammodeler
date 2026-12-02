@@ -2,6 +2,7 @@
 #include <QApplication>
 #include <QDialog>
 #include <QFont>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QgsSettings.h>
@@ -37,6 +38,7 @@ int main( int argc, char **argv )
   const QString oldTowerDefault = QStringLiteral( "_v14_clear_height_normals" );
   const QString baseline = QStringLiteral( "_v14_normals" );
   const QString bboxResidualV15 = QStringLiteral( "_v15_normals" );
+  const QString alignV16 = QStringLiteral( "_v16_align_normals" );
   const QString towerDefault = QStringLiteral( "_v14_normals" );
   check( ParamModelerConfig::ptv3RegressionSuffix() == baseline, "common default is v14" );
   check( ParamModelerConfig::ptv3TowerRegressionSuffix() == towerDefault, "tower default is v14" );
@@ -45,12 +47,15 @@ int main( int argc, char **argv )
   {
     const auto &entry = ParamModelerPrimitiveNames::entries()[i];
     const QString name = QString::fromLatin1( entry.name );
+    const bool isV16AlignClass = name == QStringLiteral( "LShapedHouse" ) ||
+                                 name == QStringLiteral( "GableRoofHouse" ) ||
+                                 name == QStringLiteral( "FlatTopHipRoofHouse" ) ||
+                                 name == QStringLiteral( "RecessedRoofHouse" ) ||
+                                 name == QStringLiteral( "ShortRidgeHipRoofHouse" );
     const bool isV15Class = name == QStringLiteral( "FlatRoofHouse" ) ||
-                            name == QStringLiteral( "PyramidalRoofHouse" ) ||
-                            name == QStringLiteral( "FlatTopHipRoofHouse" ) ||
-                            name == QStringLiteral( "RecessedRoofHouse" );
-    const QString suffix = name == QStringLiteral( "CurvedRoofRoundHouse" )
-      ? towerDefault
+                            name == QStringLiteral( "PyramidalRoofHouse" );
+    const QString suffix = isV16AlignClass
+      ? alignV16
       : ( isV15Class ? bboxResidualV15 : baseline );
     for ( const QString &alias : { name, QString::fromLatin1( entry.legacy ) } )
     {
@@ -99,54 +104,56 @@ int main( int argc, char **argv )
   check( ParamModelerConfig::ptv3TowerRegressionSuffix() == towerDefault, "saved v14 clear_height tower default migrates to v14" );
   settings.setValue( towerKey, oldBaseline );
   settings.setValue( commonKey, QStringLiteral( "_v9_normals" ) );
-  check( ParamModelerConfig::ptv3RegressionSuffix( QStringLiteral( "CurvedRoofRoundHouse" ) ) == oldBaseline,
-         "explicit tower selection is independent of the common suffix" );
-  settings.setValue( towerKey, QString() );
+  check( ParamModelerConfig::ptv3RegressionSuffix( QStringLiteral( "CurvedRoofRoundHouse" ) ) == QStringLiteral( "_v9_normals" ),
+         "CurvedRoofRoundHouse follows common suffix even if old tower key exists" );
   const auto inherited = regressionConfig( PointNetBackend::PTv3, QStringLiteral( "FourStageRoundTower" ) );
-  check( inherited.logDir.endsWith( QStringLiteral( "/ptv3_reg_fourstage_v9_normals" ) ), "blank tower selection follows common suffix and legacy slug" );
-  check( modelPayload( inherited ).value( QStringLiteral( "model_suffix" ) ).toString() == QStringLiteral( "_v9_normals" ), "blank setting uses common suffix remotely" );
-  settings.setValue( towerKey, QStringLiteral( "_v10_normals" ) );
+  check( inherited.logDir.endsWith( QStringLiteral( "/ptv3_reg_fourstage_v9_normals" ) ), "CurvedRoofRoundHouse uses common suffix and legacy slug for v9" );
+  check( modelPayload( inherited ).value( QStringLiteral( "model_suffix" ) ).toString() == QStringLiteral( "_v9_normals" ), "uses common suffix remotely" );
+  settings.setValue( commonKey, QStringLiteral( "_v10_normals" ) );
   check( regressionConfig( PointNetBackend::PTv3, QStringLiteral( "CurvedRoofRoundHouse" ) ).logDir.endsWith(
-           QStringLiteral( "/ptv3_reg_curvedround_v10_normals" ) ), "explicitly restoring tower v10 works" );
-  settings.setValue( towerKey, oldBaseline );
+           QStringLiteral( "/ptv3_reg_curvedround_v10_normals" ) ), "switching common suffix to v10 selects curvedround v10" );
   const auto selected = regressionConfig( PointNetBackend::PTv3, QStringLiteral( "CurvedRoofRoundHouse" ) );
-  settings.setValue( towerKey, QStringLiteral( "_manual_trial_normals" ) );
-  check( modelPayload( selected ).value( QStringLiteral( "model_suffix" ) ).toString() == oldBaseline,
+  settings.setValue( commonKey, QStringLiteral( "_manual_trial_normals" ) );
+  check( modelPayload( selected ).value( QStringLiteral( "model_suffix" ) ).toString() == QStringLiteral( "_v10_normals" ),
          "an in-flight request retains its selected checkpoint" );
   check( regressionConfig( PointNetBackend::PTv3, QStringLiteral( "CurvedRoofRoundHouse" ) ).logDir.endsWith(
-           QStringLiteral( "/ptv3_reg_curvedround_manual_trial_normals" ) ), "custom setting applies to the next selection without fallback" );
+           QStringLiteral( "/ptv3_reg_curvedround_manual_trial_normals" ) ), "custom common setting applies to the next selection without fallback" );
 
-  settings.setValue( towerKey, oldBaseline );
   settings.setValue( commonKey, QStringLiteral( "_v10_normals" ) );
   QTimer::singleShot( 0, [&] {
     auto *dialog = qobject_cast<QDialog *>( QApplication::activeModalWidget() );
     check( dialog != nullptr, "actual settings dialog opened" );
-    auto *edit = dialog->findChild<QLineEdit *>( QStringLiteral( "ptv3TowerSuffixEdit" ) );
-    check( edit && edit->text() == oldBaseline && edit->isVisible(), "tower override is visible in the settings dialog" );
+    check( dialog->findChild<QLineEdit *>( QStringLiteral( "ptv3TowerSuffixEdit" ) ) == nullptr,
+           "separate tower suffix row is removed from the settings dialog" );
+    auto *hint = dialog->findChild<QLabel *>( QStringLiteral( "ptv3RoutingHintLabel" ) );
+    check( hint && hint->text().contains( alignV16 ) && hint->text().contains( bboxResidualV15 ) && hint->text().contains( baseline ),
+           "routing hint explains v16_align, v15, and v14 routing" );
+    auto *edit = dialog->findChild<QLineEdit *>( QStringLiteral( "ptv3CommonSuffixEdit" ) );
+    check( edit && edit->text() == QStringLiteral( "_v10_normals" ) && edit->isVisible(), "common suffix edit is visible in the settings dialog" );
     if ( argc > 1 )
       check( dialog->grab().save( QDir( QString::fromLocal8Bit( argv[1] ) ).filePath( QStringLiteral( "model_settings.png" ) ) ), "settings preview saved" );
-    edit->clear();
+    edit->setText( QStringLiteral( "_v9_normals" ) );
     for ( auto *button : dialog->findChildren<QPushButton *>() )
       if ( button->text() == QStringLiteral( "确定" ) ) { button->click(); return; }
     check( false, "settings save button found" );
   } );
   ParamModelerConfig::showSettingsDialog( nullptr );
-  check( ParamModelerConfig::ptv3TowerRegressionSuffix().isEmpty(), "saving an empty override stays empty" );
-  check( ParamModelerConfig::ptv3RegressionSuffix( QStringLiteral( "CurvedRoofRoundHouse" ) ) == QStringLiteral( "_v10_normals" ), "saved empty override really restores v10" );
+  check( ParamModelerConfig::ptv3RegressionSuffix() == QStringLiteral( "_v9_normals" ), "saving common suffix persists" );
+  check( ParamModelerConfig::ptv3RegressionSuffix( QStringLiteral( "CurvedRoofRoundHouse" ) ) == QStringLiteral( "_v9_normals" ), "CurvedRoofRoundHouse follows saved common suffix" );
 
   QTimer::singleShot( 0, [&] {
     auto *dialog = qobject_cast<QDialog *>( QApplication::activeModalWidget() );
     check( dialog != nullptr, "settings reopen" );
-    auto *edit = dialog->findChild<QLineEdit *>( QStringLiteral( "ptv3TowerSuffixEdit" ) );
+    auto *edit = dialog->findChild<QLineEdit *>( QStringLiteral( "ptv3CommonSuffixEdit" ) );
     for ( auto *button : dialog->findChildren<QPushButton *>() )
       if ( button->text() == QStringLiteral( "恢复默认值" ) ) button->click();
-    check( edit && edit->text() == towerDefault, "reset restores the new tower default" );
+    check( edit && edit->text() == baseline, "reset restores the common v14 default" );
     dialog->reject();
   } );
   ParamModelerConfig::showSettingsDialog( nullptr );
-  check( ParamModelerConfig::ptv3TowerRegressionSuffix().isEmpty(), "cancel does not save a reset" );
+  check( ParamModelerConfig::ptv3RegressionSuffix() == QStringLiteral( "_v9_normals" ), "cancel does not save a reset" );
 
-  settings.setValue( towerKey, towerDefault );
+  settings.setValue( commonKey, baseline );
   const auto live = regressionConfig( PointNetBackend::PTv3, QStringLiteral( "CurvedRoofRoundHouse" ) );
   if ( argc > 1 )
   {

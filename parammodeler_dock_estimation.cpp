@@ -518,6 +518,7 @@ void ParamModelerDock::onOpenPointCloudEstimateDialog()
                             alignTarget, this->primitiveType(),
                             QStringLiteral( "dialog" ), semanticUpper );
     m_fitBaseline.clear();
+    clearAutoFineTuneHistory();
     mWireframeModeCheckBox->setChecked( true );
     onUpdatePreview();
     m_fitTimer->stop();
@@ -787,6 +788,7 @@ void ParamModelerDock::onInverseParams()
     DEBUG_LOG( QString( "[Align] no point cloud bbox for %1, skipping\n" ).arg( m_inputDataPath ).toStdWString().c_str() );
 
   m_fitBaseline.clear();
+  clearAutoFineTuneHistory();
   onUpdatePreview();
 }
 
@@ -798,6 +800,7 @@ void ParamModelerDock::resetToDlAnchor()
   if ( !m_hasDlAnchor || m_dlAnchorParams.isEmpty() )
     return;
 
+  clearAutoFineTuneHistory();
   PointNetRunner::applyToUI( this, m_dlAnchorParams );
   schedulePreviewUpdate();
 

@@ -28,6 +28,12 @@ import torch.optim as optim
 from torch.utils.data import DataLoader, Dataset
 
 from model_ptv3 import PTv3Regressor
+from geometry_align_loss import (
+    part_alignment_loss,
+    point_surface_alignment_loss,
+    supports_part_alignment_loss,
+    supports_surface_alignment_loss,
+)
 
 # ── Canonical orientation (geometric prior) ─────────────────────────────
 try:
@@ -1026,7 +1032,7 @@ def lhouse_corner_loss(pred, true, targets, target_std, criterion):
 def symmetry_weighted_regression_loss(pred_norm, y, mean, std, target_weights,
                                       criterion_elem, permutation,
                                       relative_weight=0.0, relative_eps=1e-3,
-                                      complement_index=None):
+                                      complement_index=None, extra_pair_fn=None):
     """Select one equivalent target vector per cloud in physical target space."""
     pred_all = decode_targets(pred_norm, mean, std)
     direct = weighted_regression_loss(
@@ -1041,6 +1047,10 @@ def symmetry_weighted_regression_loss(pred_norm, y, mean, std, target_weights,
         pred_norm, encode_targets(flipped_y, mean, std), pred_all, flipped_y,
         target_weights, criterion_elem, relative_weight=relative_weight,
         relative_eps=relative_eps, reduction="none")
+    if extra_pair_fn is not None:
+        extra_direct, extra_flipped = extra_pair_fn(pred_all, y, flipped_y)
+        direct = direct + extra_direct
+        flipped = flipped + extra_flipped
     if complement_index is not None:
         # At q=0.5 a minimum splits tied gradients and cancels the ridge signal.
         return torch.where(direct <= flipped, direct, flipped).mean()
@@ -1384,6 +1394,8 @@ def save_config(log_dir, args, targets, mean, std, aux_names, aux_mean, aux_std,
         "geom_aux_targets": getattr(args, "geom_aux_targets", []),
         "geom_loss_weight": getattr(args, "geom_loss_weight", 0.0),
         "coupled_geom_loss_weight": getattr(args, "coupled_geom_loss_weight", 0.0),
+        "part_align_loss_weight": getattr(args, "part_align_loss_weight", 0.0),
+        "surface_align_loss_weight": getattr(args, "surface_align_loss_weight", 0.0),
         "lhouse_corner_loss_weight": getattr(args, "lhouse_corner_loss_weight", 0.0),
         "use_normals": getattr(args, 'use_normals', False),
         "normal_backend": getattr(args, "normal_backend", "numpy"),
@@ -1553,6 +1565,26 @@ def train(args):
     corner_weight = args.lhouse_corner_loss_weight
     profile_weight = getattr(args, "tower_profile_loss_weight", 0.0)
     validate_tower_profile(args.class_name, targets, target_mode, profile_weight)
+    part_align_weight = float(getattr(args, "part_align_loss_weight", 0.0))
+    surface_align_weight = float(getattr(args, "surface_align_loss_weight", 0.0))
+    if not math.isfinite(part_align_weight) or part_align_weight < 0:
+        raise ValueError("--part_align_loss_weight must be finite and non-negative")
+    if not math.isfinite(surface_align_weight) or surface_align_weight < 0:
+        raise ValueError("--surface_align_loss_weight must be finite and non-negative")
+    if part_align_weight > 0 and not supports_part_alignment_loss(args.class_name, targets):
+        raise ValueError(f"--part_align_loss_weight is not supported for class={args.class_name} targets={targets}")
+    if surface_align_weight > 0:
+        if not supports_surface_alignment_loss(
+            args.class_name, targets, canonical_align=args.canonical_align,
+            lhouse_canonical=args.lhouse_canonical,
+        ):
+            raise ValueError(
+                f"--surface_align_loss_weight requires canonical alignment for a supported class/targets "
+                f"(got class={args.class_name}, canonical_align={args.canonical_align}, "
+                f"lhouse_canonical={args.lhouse_canonical})"
+            )
+        if symmetry_perm is not None:
+            raise ValueError("--surface_align_loss_weight cannot be combined with 180-degree symmetry losses")
     scale_balanced = getattr(args, "truncated_scale_balanced", False)
     bbox_mode = (LHOUSE_ROBUST_BBOX_MODE if args.lhouse_robust_bbox
                  else BBOX_RESIDUAL_ROBUST_BBOX_MODE if getattr(args, "robust_physical_bbox", False)
@@ -1647,6 +1679,10 @@ def train(args):
     if profile_weight > 0:
         print(f"Tower profile loss: weight={profile_weight} | eave=4 roof=17 cone=2 | "
               "scale=train_profile_coordinate_std | equal segment weights | selection=unchanged")
+    if part_align_weight > 0:
+        print(f"Part alignment loss: weight={part_align_weight} | class={canonical_class_name(args.class_name)} | differentiable 2D/3D GIoU")
+    if surface_align_weight > 0:
+        print(f"Surface alignment loss: weight={surface_align_weight} | class={canonical_class_name(args.class_name)} | focal canonical point-to-surface")
     if scale_balanced:
         print("Truncated scale experiment: dimension relative weight=0.05 | ratios=original loss | "
               "selection=equal mean of small/medium/large dimensionless validation MAE")
@@ -1670,12 +1706,18 @@ def train(args):
         if profile_weight > 0:
             history_columns += ["train_tower_profile_loss", "train_profile_eave_loss", "train_profile_roof_loss",
                                 "train_profile_cone_loss", "val_profile_mean_distance", "val_profile_p95_mean_distance"]
+        if part_align_weight > 0:
+            history_columns += ["train_part_align_loss", "val_part_align_loss"]
+        if surface_align_weight > 0:
+            history_columns += ["train_surface_align_loss"]
         writer.writerow(history_columns)
 
         for epoch in range(1, args.epochs + 1):
             model.train()
             total_loss, total_count = 0.0, 0
             total_dimension_relative = 0.0
+            total_part_align = 0.0
+            total_surface_align = 0.0
             total_profile = np.zeros(4, dtype=np.float64)
             for points, aux, y, geom_y, _ in train_loader:
                 points = points.to(device, non_blocking=device.type == "cuda")
@@ -1691,11 +1733,30 @@ def train(args):
                 pred_norm = pred_out[:, :len(targets)]
                 pred_geom_norm = pred_out[:, len(targets):]
 
+                need_phys = (scale_balanced or (coupled_weight > 0 and coupled_std is not None)
+                             or part_align_weight > 0 or surface_align_weight > 0)
+                baseline = (target_baseline_from_aux_tensor(targets, aux_names, aux, target_mode)
+                            if need_phys else None)
+
                 if symmetry_perm_tensor is not None:
+                    sym_extra_losses = []
+
+                    def sym_part_extra(pred_decoded, direct_y, flipped_y):
+                        pred_p = invert_target_transform_tensor(pred_decoded, baseline, target_mode)
+                        true_d = invert_target_transform_tensor(direct_y, baseline, target_mode)
+                        true_f = invert_target_transform_tensor(flipped_y, baseline, target_mode)
+                        pa_d = part_alignment_loss(pred_p, true_d, args.class_name, targets, reduction="none")
+                        pa_f = part_alignment_loss(pred_p, true_f, args.class_name, targets, reduction="none")
+                        sym_extra_losses.append(torch.minimum(pa_d.detach(), pa_f.detach()).mean())
+                        return part_align_weight * pa_d, part_align_weight * pa_f
+
                     loss_total = symmetry_weighted_regression_loss(
                         pred_norm, y, mean, std, target_weights, criterion_elem,
                         symmetry_perm_tensor, args.relative_loss_weight,
-                        args.relative_loss_eps, complement_index=ridge_index)
+                        args.relative_loss_eps, complement_index=ridge_index,
+                        extra_pair_fn=sym_part_extra if part_align_weight > 0 else None)
+                    if sym_extra_losses:
+                        total_part_align += sym_extra_losses[0].item() * points.size(0)
                 elif args.target_weights or args.relative_loss_weight > 0 or circular_indices:
                     pred_all = decode_targets(pred_norm, mean, std)
                     loss_total = weighted_regression_loss(
@@ -1707,12 +1768,12 @@ def train(args):
                     )
                 else:
                     loss_total = criterion(pred_norm, y_norm)
+                if need_phys:
+                    phys_pred = invert_target_transform_tensor(decode_targets(pred_norm, mean, std), baseline, target_mode)
+                    phys_true = invert_target_transform_tensor(y, baseline, target_mode)
                 if scale_balanced:
-                    baseline = target_baseline_from_aux_tensor(targets, aux_names, aux, target_mode)
-                    physical_pred = invert_target_transform_tensor(decode_targets(pred_norm, mean, std), baseline, target_mode)
-                    physical_true = invert_target_transform_tensor(y, baseline, target_mode)
                     dimension_relative = truncated_dimension_relative_loss(
-                        physical_pred, physical_true, targets, target_weights, args.relative_loss_eps)
+                        phys_pred, phys_true, targets, target_weights, args.relative_loss_eps)
                     loss_total = loss_total + TRUNCATED_SCALE_SETTINGS["dimension_relative_loss_weight"] * dimension_relative
                     total_dimension_relative += dimension_relative.item() * points.size(0)
                 if corner_weight > 0:
@@ -1723,11 +1784,17 @@ def train(args):
                     geom_loss = criterion(pred_geom_norm, geom_norm)
                     loss_total = loss_total + args.geom_loss_weight * geom_loss
                 if coupled_weight > 0 and coupled_std is not None:
-                    baseline = target_baseline_from_aux_tensor(targets, aux_names, aux, target_mode)
-                    phys_pred = invert_target_transform_tensor(decode_targets(pred_norm, mean, std), baseline, target_mode)
-                    phys_true = invert_target_transform_tensor(y, baseline, target_mode)
                     loss_total = loss_total + coupled_weight * coupled_geometry_loss(
                         phys_pred, phys_true, targets, coupled_std, criterion)
+                if part_align_weight > 0 and symmetry_perm_tensor is None:
+                    pa_loss = part_alignment_loss(phys_pred, phys_true, args.class_name, targets)
+                    loss_total = loss_total + part_align_weight * pa_loss
+                    total_part_align += pa_loss.item() * points.size(0)
+                if surface_align_weight > 0:
+                    sa_loss = point_surface_alignment_loss(
+                        points[:, :, :3], phys_pred, phys_true, args.class_name, targets)
+                    loss_total = loss_total + surface_align_weight * sa_loss
+                    total_surface_align += sa_loss.item() * points.size(0)
                 if profile_weight > 0:
                     profile_loss, profile_parts = tower_profile_loss(
                         decode_targets(pred_norm, mean, std), y, targets, profile_scales, args.smooth_l1_beta)
@@ -1772,6 +1839,20 @@ def train(args):
                 history_row += [*profile_averages.tolist(), profile_mean, profile_p95]
                 corner_message += (f" | train_profile_loss {profile_averages[0]:.5f}"
                                    f" | val_profile_mean {profile_mean:.4f} | val_profile_p95 {profile_p95:.4f}")
+            if part_align_weight > 0:
+                with torch.no_grad():
+                    val_pa = float(part_alignment_loss(
+                        torch.as_tensor(val_metrics["pred"], dtype=torch.float32),
+                        torch.as_tensor(val_metrics["true"], dtype=torch.float32),
+                        args.class_name, targets, reduction="mean"
+                    ).item())
+                train_pa = total_part_align / max(total_count, 1)
+                history_row += [train_pa, val_pa]
+                corner_message += f" | train_part_align {train_pa:.4f} | val_part_align {val_pa:.4f}"
+            if surface_align_weight > 0:
+                train_sa = total_surface_align / max(total_count, 1)
+                history_row += [train_sa]
+                corner_message += f" | train_surface_align {train_sa:.4f}"
             writer.writerow(history_row)
             f.flush()
 
@@ -1789,6 +1870,9 @@ def train(args):
                     "target_mean": mean_np.tolist(), "target_std": std_np.tolist(),
                     "geom_aux_targets": args.geom_aux_targets,
                     "geom_aux_mean": geom_mean_np.tolist(), "geom_aux_std": geom_std_np.tolist(),
+                    "coupled_geom_loss_weight": coupled_weight,
+                    "part_align_loss_weight": part_align_weight,
+                    "surface_align_loss_weight": surface_align_weight,
                     "lhouse_corner_loss_weight": corner_weight,
                     "num_points": args.num_points, "normalize_points": args.normalize_points,
                     "data_loading": data_loading_config(args),
@@ -2011,6 +2095,19 @@ def test(args):
         print(f"  {name:20s}  MAE={metrics['mae'][i]:.4f}  RMSE={metrics['rmse'][i]:.4f}  "
               f"MAPE={metrics['mape'][i]:.2f}%  R²={metrics['r2'][i]:.4f}")
     print(f"Mean MAE: {float(np.mean(metrics['mae'])):.4f}")
+    if (
+        supports_part_alignment_loss(class_name, targets)
+        and "pred" in metrics
+        and "true" in metrics
+        and len(metrics["pred"]) > 0
+    ):
+        with torch.no_grad():
+            pa_mean = float(part_alignment_loss(
+                torch.as_tensor(metrics["pred"], dtype=torch.float32),
+                torch.as_tensor(metrics["true"], dtype=torch.float32),
+                class_name, targets, reduction="mean"
+            ).item())
+        print(f"Part alignment GIoU-loss: {pa_mean:.4f} | Part alignment score (1 - loss): {1.0 - pa_mean:.4f}")
     if ckpt.get("indented_symmetry_180", False):
         permutation = indented_180_permutation(class_name, targets)
         weights = np.asarray(ckpt["target_weights"], dtype=np.float64)
@@ -2206,6 +2303,10 @@ def parse_args():
                         help="Weight for optional geometry auxiliary regression loss.")
     parser.add_argument("--coupled_geom_loss_weight", type=float, default=0.0,
                         help="Weight for differentiable coupled physical geometry node loss (eave, ridge, margins, wing tip).")
+    parser.add_argument("--part_align_loss_weight", type=float, default=0.0,
+                        help="Weight for differentiable local-part 2D/3D GIoU alignment loss (0 keeps existing recipe).")
+    parser.add_argument("--surface_align_loss_weight", type=float, default=0.0,
+                        help="Weight for focal point-to-surface alignment loss in canonical frame (0 keeps existing recipe).")
     parser.add_argument("--spatial_pyramid", action=argparse.BooleanOptionalAction, default=False,
                         help="Enable 2x2 XY quadrant + 4 Z-height layer spatial pyramid residual pooling.")
     parser.add_argument("--net_canonical_align", action=argparse.BooleanOptionalAction, default=False,

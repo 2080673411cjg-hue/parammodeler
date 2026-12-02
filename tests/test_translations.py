@@ -60,9 +60,11 @@ class TranslationsTest(unittest.TestCase):
         self.app.installTranslator(self.translator)
         dock = uic.loadUi(str(ROOT / "parammodeler_dock.ui"))
         try:
-            self.assertEqual([a.text() for a in dock.menuBar.actions()], ["场景", "导出", "数据集"])
+            self.assertEqual([a.text() for a in dock.menuBar.actions()], ["场景", "对齐与微调", "导出", "数据集"])
             self.assertEqual(dock.actEvaluationCSV.text(), "当前评估 CSV...")
             self.assertEqual(dock.actCompleteSelectedDLDatasets.text(), "补齐所选基元数据集...")
+            self.assertEqual(QtCore.QCoreApplication.translate("ParamModelerDock", "Pick point to align"), "3D 点选对齐")
+            self.assertEqual(QtCore.QCoreApplication.translate("ParamModelerDock", "Fine-tune"), "微调")
             self.assertEqual(dock.labelGRRidgeRatio.text(), "屋脊比例：")
             self.assertEqual(dock.spinBoxGRRidgeRatio.value(), .5)
             self.assertEqual(dock.spinBoxGRRidgeRatio.minimum(), .2)
@@ -105,7 +107,7 @@ class TranslationsTest(unittest.TestCase):
     def test_english_fallback(self):
         dock = uic.loadUi(str(ROOT / "parammodeler_dock.ui"))
         try:
-            self.assertEqual([a.text() for a in dock.menuBar.actions()], ["Scene", "Export", "Dataset"])
+            self.assertEqual([a.text() for a in dock.menuBar.actions()], ["Scene", "Align and Fine-tune", "Export", "Dataset"])
             self.assertEqual(dock.actCompleteSelectedDLDatasets.text(), "Complete selected primitive datasets...")
             self.assertEqual([dock.comboPrimitive.itemText(i) for i in range(dock.comboPrimitive.count())], PRIMITIVES)
         finally:

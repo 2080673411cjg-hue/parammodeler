@@ -834,6 +834,7 @@ void ParamModelerDock::resetFitEvaluation()
   m_fitCloudPoints.clear();
   m_displayFitPoints.clear();
   m_fitBaseline.clear();
+  clearAutoFineTuneHistory();
   if ( m_fitTimer )
     m_fitTimer->stop();
   ParamModelerScene3D::setFitMetricText( mIface, QString() );
@@ -2472,6 +2473,7 @@ void ParamModelerDock::showFaceFitView()
       resizeExterior( verticalAxis, outline.height(), edges.testFlag( Qt::BottomEdge ) );
     updateResize( before, after, dimensions, originShift, preview, limit );
   };
+  m_faceFitDialog = dialog;
   m_faceFitView = view;
   m_faceFitSelection = selection;
   m_faceFitTowerLayer = towerLayer;
@@ -3403,6 +3405,10 @@ struct AutoTuneParamEntry
   QDoubleSpinBox *spin = nullptr;
   QVector3D axis{ 0, 0, 0 };
   bool isRecessDepth = false;
+  bool supportsAlternatingEnds = false;
+  bool isRecessInnerSpan = false;
+  QDoubleSpinBox *coupledOffsetSpin = nullptr;
+  QDoubleSpinBox *coupledOuterOrInnerSpin = nullptr;
 };
 
 void assignAutoTuneAxis( Ui::ParamModelerDock *ui, AutoTuneParamEntry &entry )
@@ -3411,21 +3417,56 @@ void assignAutoTuneAxis( Ui::ParamModelerDock *ui, AutoTuneParamEntry &entry )
   if ( !ui || !s ) return;
   if ( s == ui->spinBoxCLength || s == ui->spinBoxLTotalLength || s == ui->spinBoxGRLength ||
        s == ui->spinBoxPRLength || s == ui->spinBoxTPRBottomLength || s == ui->spinBoxHCRLength ||
-       s == ui->spinBoxICLength || s == ui->spinBoxAGHLength || s == ui->spinBoxTGLength1 )
+       s == ui->spinBoxAGHLength )
   {
     entry.axis = QVector3D( 1, 0, 0 );
+    entry.supportsAlternatingEnds = true;
+  }
+  else if ( s == ui->spinBoxICLength )
+  {
+    entry.axis = QVector3D( 1, 0, 0 );
+    entry.supportsAlternatingEnds = true;
+    entry.coupledOffsetSpin = ui->spinBoxICOffsetX;
+    entry.coupledOuterOrInnerSpin = ui->spinBoxICInnerLength;
   }
   else if ( s == ui->spinBoxCWidth || s == ui->spinBoxLTotalWidth || s == ui->spinBoxGRWidth ||
             s == ui->spinBoxPRWidth || s == ui->spinBoxTPRBottomWidth || s == ui->spinBoxHCRWidth ||
-            s == ui->spinBoxICWidth || s == ui->spinBoxAGHWidth || s == ui->spinBoxTGWidth )
+            s == ui->spinBoxAGHWidth )
   {
     entry.axis = QVector3D( 0, 1, 0 );
+    entry.supportsAlternatingEnds = true;
+  }
+  else if ( s == ui->spinBoxICWidth )
+  {
+    entry.axis = QVector3D( 0, 1, 0 );
+    entry.supportsAlternatingEnds = true;
+    entry.coupledOffsetSpin = ui->spinBoxICOffsetY;
+    entry.coupledOuterOrInnerSpin = ui->spinBoxICInnerWidth;
+  }
+  else if ( s == ui->spinBoxICInnerLength )
+  {
+    entry.supportsAlternatingEnds = true;
+    entry.isRecessInnerSpan = true;
+    entry.coupledOffsetSpin = ui->spinBoxICOffsetX;
+    entry.coupledOuterOrInnerSpin = ui->spinBoxICLength;
+  }
+  else if ( s == ui->spinBoxICInnerWidth )
+  {
+    entry.supportsAlternatingEnds = true;
+    entry.isRecessInnerSpan = true;
+    entry.coupledOffsetSpin = ui->spinBoxICOffsetY;
+    entry.coupledOuterOrInnerSpin = ui->spinBoxICWidth;
+  }
+  else if ( s == ui->spinBoxTGLength1 )
+  {
+    // House 2 hinges at x = L1, so only single-end anchoring applies (never alternate both ends).
+    entry.axis = QVector3D( 1, 0, 0 );
   }
   else if ( s == ui->spinBoxCHeight || s == ui->spinBoxCylHeight || s == ui->spinBoxLHeight ||
             s == ui->spinBoxConeCylCylHeight || s == ui->spinBoxGRHeightWall || s == ui->spinBoxPRHeightWall ||
             s == ui->spinBoxTPRHeightWall || s == ui->spinBoxHCRHeightWall || s == ui->spinBoxICHeight ||
             s == ui->spinBoxAGHHeightWall || s == ui->spinBoxCylHemiHeight || s == ui->spinBoxFTBodyHeight ||
-            s == ui->spinBoxFTMiddleHeight || s == ui->spinBoxFTConeHeight || s == ui->spinBoxTGHeightWall )
+            s == ui->spinBoxTGHeightWall )
   {
     entry.axis = QVector3D( 0, 0, 1 );
   }
@@ -3490,7 +3531,14 @@ public:
   {
     m_candidateRmse.clear();
     m_bestRmse.clear();
+    m_phaseMarkers.clear();
     update();
+  }
+
+  void addPhaseMarker( int sampleIndex )
+  {
+    if ( sampleIndex > 0 )
+      m_phaseMarkers.append( sampleIndex );
   }
 
   void appendPoint( double candidateRmse, double bestRmse )
@@ -3559,6 +3607,18 @@ protected:
 
     if ( n >= 2 )
     {
+      if ( !m_phaseMarkers.isEmpty() )
+      {
+        p.setPen( QPen( QColor( 120, 155, 205, 160 ), 1.0, Qt::DashLine ) );
+        for ( int markerIdx : m_phaseMarkers )
+        {
+          if ( markerIdx > 0 && markerIdx < n )
+          {
+            const double mx = mapPoint( markerIdx, minV ).x();
+            p.drawLine( QPointF( mx, plot.top() ), QPointF( mx, plot.bottom() ) );
+          }
+        }
+      }
       QPolygonF candPoly, bestPoly;
       candPoly.reserve( n );
       bestPoly.reserve( n );
@@ -3590,6 +3650,7 @@ protected:
 private:
   QVector<double> m_candidateRmse;
   QVector<double> m_bestRmse;
+  QVector<int> m_phaseMarkers;
 };
 }
 
@@ -3643,9 +3704,9 @@ void ParamModelerDock::showAutoFineTuneDialog()
   form->addRow( tr( "Objective:" ), objectiveCombo );
 
   auto *iterSpin = new QSpinBox( dialog );
-  iterSpin->setRange( 20, 300 );
+  iterSpin->setRange( 30, 300 );
   iterSpin->setSingleStep( 10 );
-  iterSpin->setValue( 80 );
+  iterSpin->setValue( 100 );
   form->addRow( tr( "Iterations:" ), iterSpin );
 
   auto *tempSpin = new QDoubleSpinBox( dialog );
@@ -3661,7 +3722,7 @@ void ParamModelerDock::showAutoFineTuneDialog()
   root->addWidget( curveWidget );
 
   auto *progressBar = new QProgressBar( dialog );
-  progressBar->setRange( 0, 80 );
+  progressBar->setRange( 0, 100 );
   progressBar->setValue( 0 );
   root->addWidget( progressBar );
 
@@ -3696,12 +3757,24 @@ void ParamModelerDock::showAutoFineTuneDialog()
     double snapshotTx = 0.0;
     double snapshotTy = 0.0;
     double snapshotTz = 0.0;
+    double snapshotOffsetRatio = 0.0;
     QVector3D snapshotRemainder;
 
+    double stageBaseValue = 0.0;
+    double stageBaseTx = 0.0;
+    double stageBaseTy = 0.0;
+    double stageBaseTz = 0.0;
+    double stageBaseOffsetRatio = 0.0;
+    QVector3D stageBaseRemainder;
+
+    bool alternateMode = false;
     int step = 0;
-    int maxSteps = 80;
+    int maxSteps = 100;
     int warmSteps = 12;
     int refineSteps = 10;
+    int pass1End = 42;
+    int pass2End = 84;
+    int pass3Mid = 92;
     int stagnationSteps = 0;
     double minBound = 0.0;
     double maxBound = 1.0;
@@ -3710,8 +3783,16 @@ void ParamModelerDock::showAutoFineTuneDialog()
     double initialTemp = 0.25;
     double temperature = 0.25;
     double coolingRate = 0.94;
+    double pass2CoolingRate = 0.94;
     double derivative = 0.0; // 0.0 = lower fixed, 1.0 = upper fixed, 0.5 = center fixed (for recess: -1.0, 0.0, -0.5)
+    double firstDeriv = 0.0;
+    double secondDeriv = 1.0;
     ParamModelerFit::AnnealingObjective objective = ParamModelerFit::AnnealingObjective::HybridRmseAndFit;
+
+    bool hasAxialQuantiles = false;
+    QVector3D worldUnitAxis{ 0, 0, 0 };
+    double cloudAxialLow = 0.0;
+    double cloudAxialHigh = 0.0;
 
     double initialValue = 0.0;
     ParamModelerFit::Metrics initialMetrics;
@@ -3721,6 +3802,7 @@ void ParamModelerDock::showAutoFineTuneDialog()
     double bestTx = 0.0;
     double bestTy = 0.0;
     double bestTz = 0.0;
+    double bestOffsetRatio = 0.0;
     double bestEnergy = 1e9;
     ParamModelerFit::Metrics bestMetrics;
     QRandomGenerator rng{ 42 };
@@ -3738,29 +3820,84 @@ void ParamModelerDock::showAutoFineTuneDialog()
                                       outBuckets ? m_displayFitPoints : QVector<QVector3D>(), nullptr, outBuckets );
   };
 
-  // Apply candidate value relative to the snapshot baseline so translation never drifts or suffers from rounding loss.
+  auto evaluateCandidateEnergy = [this, state]( const ParamModelerFit::Metrics &m, double spanValue ) -> double {
+    double e = ParamModelerFit::annealingEnergy( m, m_fitTolerance, state->objective );
+    if ( state->hasAxialQuantiles && state->activeEntry.supportsAlternatingEnds && state->activeEntry.axis.lengthSquared() > 0.0f )
+    {
+      const QVector3D posePos( static_cast<float>( poseTranslateX() ),
+                               static_cast<float>( poseTranslateY() ),
+                               static_cast<float>( poseTranslateZ() ) );
+      const double originProj = static_cast<double>( QVector3D::dotProduct( posePos, state->worldUnitAxis ) );
+      e += ParamModelerFit::axialOverhangPenalty( originProj, spanValue,
+                                                  state->cloudAxialLow, state->cloudAxialHigh, m_fitTolerance );
+    }
+    return e;
+  };
+
+  // Apply candidate value relative to the current stage baseline so translation never drifts or suffers from rounding loss.
   auto applyCandidateValue = [this, state]( double candidateValue ) -> double {
     if ( !state->activeSpin ) return candidateValue;
     const QScopedValueRollback<bool> suspendHeight( m_suspendHeightCompensation, true );
     const QScopedValueRollback<bool> suspendAnchor( m_anchorLockCompensating, true );
-    state->activeSpin->setValue( candidateValue );
+
+    double boundedCandidate = candidateValue;
+    if ( state->activeEntry.isRecessInnerSpan && state->activeEntry.coupledOuterOrInnerSpin )
+    {
+      const double outerVal = state->activeEntry.coupledOuterOrInnerSpin->value();
+      const double oldMovable = std::max( 0.0, outerVal - state->stageBaseValue );
+      const double baseStart = state->stageBaseOffsetRatio * oldMovable;
+      double maxValid = outerVal;
+      if ( state->derivative <= 0.25 )
+        maxValid = std::max( state->activeSpin->minimum(), outerVal - baseStart );
+      else if ( state->derivative >= 0.75 )
+        maxValid = std::max( state->activeSpin->minimum(), baseStart + state->stageBaseValue );
+      else
+        maxValid = std::max( state->activeSpin->minimum(),
+                             std::min( 2.0 * ( baseStart + 0.5 * state->stageBaseValue ),
+                                       2.0 * ( outerVal - ( baseStart + 0.5 * state->stageBaseValue ) ) ) );
+      boundedCandidate = std::min( boundedCandidate, maxValid );
+    }
+
+    state->activeSpin->setValue( boundedCandidate );
     if ( m_previewTimer ) m_previewTimer->stop();
     if ( m_fitTimer ) m_fitTimer->stop();
     const double actualVal = state->activeSpin->value();
-    if ( state->activeEntry.axis.lengthSquared() > 0.0f )
+
+    if ( state->activeEntry.isRecessInnerSpan && state->activeEntry.coupledOffsetSpin && state->activeEntry.coupledOuterOrInnerSpin )
     {
-      const double offset = ( state->snapshotValue - actualVal ) * state->derivative;
-      const QVector3D worldDelta = modelRotationMatrix( this ).mapVector( state->activeEntry.axis * static_cast<float>( offset ) ) + state->snapshotRemainder;
-      const double tx = std::clamp( state->snapshotTx + worldDelta.x(), ui->spinBoxTX->minimum(), ui->spinBoxTX->maximum() );
-      const double ty = std::clamp( state->snapshotTy + worldDelta.y(), ui->spinBoxTY->minimum(), ui->spinBoxTY->maximum() );
-      const double tz = std::clamp( state->snapshotTz + worldDelta.z(), ui->spinBoxTZ->minimum(), ui->spinBoxTZ->maximum() );
+      const double outerVal = state->activeEntry.coupledOuterOrInnerSpin->value();
+      const double oldMovable = std::max( 0.0, outerVal - state->stageBaseValue );
+      const double baseStart = state->stageBaseOffsetRatio * oldMovable;
+      const double newStart = baseStart + ( state->stageBaseValue - actualVal ) * state->derivative;
+      const double newMovable = std::max( 0.0, outerVal - actualVal );
+      const double newRatio = newMovable > 1e-6 ? std::clamp( newStart / newMovable, 0.0, 1.0 ) : 0.0;
+      state->activeEntry.coupledOffsetSpin->setValue( newRatio );
+    }
+    else if ( state->activeEntry.axis.lengthSquared() > 0.0f )
+    {
+      const double offset = ( state->stageBaseValue - actualVal ) * state->derivative;
+      const QVector3D worldDelta = modelRotationMatrix( this ).mapVector( state->activeEntry.axis * static_cast<float>( offset ) ) + state->stageBaseRemainder;
+      const double tx = std::clamp( state->stageBaseTx + worldDelta.x(), ui->spinBoxTX->minimum(), ui->spinBoxTX->maximum() );
+      const double ty = std::clamp( state->stageBaseTy + worldDelta.y(), ui->spinBoxTY->minimum(), ui->spinBoxTY->maximum() );
+      const double tz = std::clamp( state->stageBaseTz + worldDelta.z(), ui->spinBoxTZ->minimum(), ui->spinBoxTZ->maximum() );
       setPoseTranslate( tx, ty, tz );
+
+      if ( state->activeEntry.coupledOffsetSpin && state->activeEntry.coupledOuterOrInnerSpin && !state->activeEntry.isRecessInnerSpan )
+      {
+        const double innerVal = state->activeEntry.coupledOuterOrInnerSpin->value();
+        const double oldMovable = std::max( 0.0, state->stageBaseValue - innerVal );
+        const double baseStart = state->stageBaseOffsetRatio * oldMovable;
+        const double newStart = baseStart - offset;
+        const double newMovable = std::max( 0.0, actualVal - innerVal );
+        const double newRatio = newMovable > 1e-6 ? std::clamp( newStart / newMovable, 0.0, 1.0 ) : 0.0;
+        state->activeEntry.coupledOffsetSpin->setValue( newRatio );
+      }
     }
     return actualVal;
   };
 
   auto derivativeForMode = []( const AutoTuneParamEntry &entry, ParamModelerFit::AnnealingFixedMode mode ) -> double {
-    if ( entry.axis.lengthSquared() <= 0.0f ) return 0.0;
+    if ( entry.axis.lengthSquared() <= 0.0f && !entry.isRecessInnerSpan ) return 0.0;
     if ( entry.isRecessDepth )
     {
       if ( mode == ParamModelerFit::AnnealingFixedMode::KeepLowerEndFixed ) return -1.0;
@@ -3770,6 +3907,49 @@ void ParamModelerDock::showAutoFineTuneDialog()
     if ( mode == ParamModelerFit::AnnealingFixedMode::KeepUpperEndFixed ) return 1.0;
     if ( mode == ParamModelerFit::AnnealingFixedMode::KeepCenterFixed ) return 0.5;
     return 0.0;
+  };
+
+  auto computeStageBounds = [this, state]( double centerVal ) {
+    if ( !state->activeSpin ) return;
+    QDoubleSpinBox *spin = state->activeSpin;
+    double minB = std::max( spin->minimum(), centerVal - state->searchHalfRange );
+    double maxB = std::min( spin->maximum(), centerVal + state->searchHalfRange );
+    if ( minB == 0.0 && spin->minimum() == 0.0 && spin != ui->spinBoxICOffsetX && spin != ui->spinBoxICOffsetY &&
+         spin != ui->spinBoxCylHemiBulge && spin != ui->spinBoxFTMiddleRise )
+    {
+      minB = std::max( minB, state->precisionUnit );
+    }
+    if ( state->activeEntry.coupledOuterOrInnerSpin && !state->activeEntry.isRecessInnerSpan )
+      minB = std::max( minB, state->activeEntry.coupledOuterOrInnerSpin->value() + std::max( 0.02, state->precisionUnit ) );
+    // Guard cross-spinbox range bindings so trial steps never clamp dependent spinboxes on RecessedRoofHouse or CurvedRoofRoundHouse.
+    if ( spin == ui->spinBoxICHeight )
+      minB = std::max( minB, ui->spinBoxICInnerHeight->value() + 0.01 );
+    else if ( spin == ui->spinBoxFTBaseRadius )
+      maxB = std::min( maxB, ui->spinBoxFTEaveRadius->value() - 0.001 );
+    else if ( spin == ui->spinBoxFTEaveRadius )
+      minB = std::max( minB, std::max( ui->spinBoxFTBaseRadius->value() + 0.001, ui->spinBoxFTMiddleTopRadius->value() + 0.01 ) );
+    else if ( spin == ui->spinBoxFTMiddleHeight )
+      minB = std::max( minB, ui->spinBoxFTMiddleRise->value() * 4.0 );
+    if ( minB > maxB )
+    {
+      minB = centerVal;
+      maxB = centerVal;
+    }
+    state->minBound = minB;
+    state->maxBound = maxB;
+  };
+
+  auto commitBestToStageBaseline = [state, computeStageBounds]( double newDeriv ) {
+    state->stageBaseValue = state->bestValue;
+    state->stageBaseTx = state->bestTx;
+    state->stageBaseTy = state->bestTy;
+    state->stageBaseTz = state->bestTz;
+    state->stageBaseOffsetRatio = state->bestOffsetRatio;
+    state->stageBaseRemainder = QVector3D();
+    state->derivative = newDeriv;
+    state->currentValue = state->bestValue;
+    state->currentEnergy = state->bestEnergy;
+    computeStageBounds( state->stageBaseValue );
   };
 
   auto formatStatus = [this, state]( const QString &header, double curVal, const ParamModelerFit::Metrics &curMetrics ) -> QString {
@@ -3789,8 +3969,14 @@ void ParamModelerDock::showAutoFineTuneDialog()
       .arg( curMetrics.percentage( curMetrics.surfaceCount ), 0, 'f', 1 );
   };
 
-  auto syncParameterUi = [this, paramCombo, fixedEndCombo, fixedEndLabel, rangeSpin, statusLabel, curveWidget, state, evaluateCurrentDock]() {
+  auto canRestoreHistory = [this]() -> bool {
+    return !m_autoFineTuneHistory.isEmpty() &&
+           m_autoFineTuneHistory.back().primitive == this->primitiveType();
+  };
+
+  auto syncParameterUi = [this, paramCombo, fixedEndCombo, fixedEndLabel, rangeSpin, restoreBtn, statusLabel, curveWidget, state, evaluateCurrentDock, canRestoreHistory]() {
     if ( state->running ) return;
+    restoreBtn->setEnabled( canRestoreHistory() );
     const int idx = paramCombo->currentIndex();
     if ( idx < 0 || idx >= state->entries.size() ) return;
     state->activeEntry = state->entries[idx];
@@ -3801,13 +3987,29 @@ void ParamModelerDock::showAutoFineTuneDialog()
     state->dirButton = spin->parentWidget()
       ? spin->parentWidget()->findChild<QToolButton *>( spin->objectName() + QStringLiteral( "Direction" ) )
       : nullptr;
-    const bool hasAxis = state->activeEntry.axis.lengthSquared() > 0.0f;
+    const bool hasAxis = state->activeEntry.axis.lengthSquared() > 0.0f || state->activeEntry.isRecessInnerSpan;
     fixedEndCombo->blockSignals( true );
     fixedEndCombo->clear();
-    if ( hasAxis )
+    fixedEndLabel->setVisible( true );
+    fixedEndCombo->setVisible( true );
+    if ( state->activeEntry.supportsAlternatingEnds )
     {
-      fixedEndLabel->setVisible( true );
-      fixedEndCombo->setVisible( true );
+      fixedEndCombo->setEnabled( true );
+      fixedEndCombo->addItem( tr( "Alternate both ends (calibrate both ends & size, Recommended)" ),
+                              static_cast<int>( ParamModelerFit::AnnealingFixedMode::AlternateBothEnds ) );
+      fixedEndCombo->addItem( tr( "Auto-select single fixed end" ),
+                              static_cast<int>( ParamModelerFit::AnnealingFixedMode::AutoBestEnd ) );
+      fixedEndCombo->addItem( tr( "Keep lower/left/bottom end fixed" ),
+                              static_cast<int>( ParamModelerFit::AnnealingFixedMode::KeepLowerEndFixed ) );
+      fixedEndCombo->addItem( tr( "Keep upper/right/top end fixed" ),
+                              static_cast<int>( ParamModelerFit::AnnealingFixedMode::KeepUpperEndFixed ) );
+      fixedEndCombo->addItem( tr( "Keep center fixed (symmetric resize)" ),
+                              static_cast<int>( ParamModelerFit::AnnealingFixedMode::KeepCenterFixed ) );
+      fixedEndCombo->setCurrentIndex( 0 );
+    }
+    else if ( hasAxis )
+    {
+      fixedEndCombo->setEnabled( true );
       fixedEndCombo->addItem( tr( "Auto-select best fixed end (Recommended)" ),
                               static_cast<int>( ParamModelerFit::AnnealingFixedMode::AutoBestEnd ) );
       fixedEndCombo->addItem( tr( "Keep lower/left/bottom end fixed" ),
@@ -3820,8 +4022,10 @@ void ParamModelerDock::showAutoFineTuneDialog()
     }
     else
     {
-      fixedEndLabel->setVisible( false );
-      fixedEndCombo->setVisible( false );
+      fixedEndCombo->setEnabled( false );
+      fixedEndCombo->addItem( tr( "Symmetric / local parameter (keep center or base fixed)" ),
+                              static_cast<int>( ParamModelerFit::AnnealingFixedMode::KeepCenterFixed ) );
+      fixedEndCombo->setCurrentIndex( 0 );
     }
     fixedEndCombo->blockSignals( false );
 
@@ -3874,17 +4078,25 @@ void ParamModelerDock::showAutoFineTuneDialog()
   auto *stepTimer = new QTimer( dialog );
   stepTimer->setInterval( 22 );
 
-  auto finishAnnealing = [this, state, stepTimer, startBtn, stopBtn, restoreBtn, paramCombo, fixedEndCombo, rangeSpin, objectiveCombo, iterSpin, tempSpin, statusLabel, formatStatus, applyCandidateValue]( bool completed ) {
+  auto finishAnnealing = [this, state, stepTimer, startBtn, stopBtn, restoreBtn, paramCombo, fixedEndCombo, rangeSpin, objectiveCombo, iterSpin, tempSpin, statusLabel, formatStatus, canRestoreHistory]( bool completed ) {
     stepTimer->stop();
     state->running = false;
     if ( state->activeSpin )
     {
-      applyCandidateValue( state->bestValue );
-      m_dimensionTranslationRemainder = QVector3D(
-        state->bestTx - poseTranslateX(),
-        state->bestTy - poseTranslateY(),
-        state->bestTz - poseTranslateZ() );
+      const QScopedValueRollback<bool> suspendHeight( m_suspendHeightCompensation, true );
+      const QScopedValueRollback<bool> suspendAnchor( m_anchorLockCompensating, true );
+      state->activeSpin->setValue( state->bestValue );
+      if ( m_previewTimer ) m_previewTimer->stop();
+      if ( m_fitTimer ) m_fitTimer->stop();
+      if ( state->activeEntry.axis.lengthSquared() > 0.0f )
+        setPoseTranslate( state->bestTx, state->bestTy, state->bestTz );
+      if ( state->activeEntry.coupledOffsetSpin )
+        state->activeEntry.coupledOffsetSpin->setValue( state->bestOffsetRatio );
+      m_dimensionTranslationRemainder = QVector3D();
       retargetAnchorLockToCurrentPosition();
+      const int curIdx = paramCombo->currentIndex();
+      if ( curIdx >= 0 && curIdx < state->entries.size() )
+        paramCombo->setItemText( curIdx, QStringLiteral( "%1 (%2)" ).arg( state->activeEntry.label ).arg( state->bestValue, 0, 'f', 2 ) );
     }
     onUpdatePreview();
     if ( m_fitTimer ) m_fitTimer->stop();
@@ -3892,9 +4104,9 @@ void ParamModelerDock::showAutoFineTuneDialog()
 
     startBtn->setEnabled( true );
     stopBtn->setEnabled( false );
-    restoreBtn->setEnabled( state->hasSnapshot );
+    restoreBtn->setEnabled( canRestoreHistory() );
     paramCombo->setEnabled( true );
-    fixedEndCombo->setEnabled( true );
+    fixedEndCombo->setEnabled( state->activeEntry.axis.lengthSquared() > 0.0f || state->activeEntry.isRecessInnerSpan );
     rangeSpin->setEnabled( true );
     objectiveCombo->setEnabled( true );
     iterSpin->setEnabled( true );
@@ -3906,7 +4118,7 @@ void ParamModelerDock::showAutoFineTuneDialog()
     statusLabel->setText( formatStatus( header, state->bestValue, state->bestMetrics ) );
   };
 
-  connect( stepTimer, &QTimer::timeout, dialog, [this, state, progressBar, statusLabel, curveWidget, evaluateCurrentDock, formatStatus, finishAnnealing, applyCandidateValue]() {
+  connect( stepTimer, &QTimer::timeout, dialog, [this, state, progressBar, statusLabel, curveWidget, evaluateCurrentDock, evaluateCandidateEnergy, formatStatus, finishAnnealing, applyCandidateValue, commitBestToStageBaseline]() {
     if ( !state->running || !state->activeSpin )
     {
       finishAnnealing( false );
@@ -3922,35 +4134,150 @@ void ParamModelerDock::showAutoFineTuneDialog()
     progressBar->setValue( state->step );
 
     double candidate = state->currentValue;
-    const int mainEndStep = state->maxSteps - state->refineSteps;
+    bool inWarmPhase = false;
+    bool allowUpwardAccept = false;
+    double stepRadius = state->searchHalfRange;
+    double activeCoolingRate = state->coolingRate;
+    QString phasePrefix;
 
-    if ( state->step <= state->warmSteps )
+    if ( state->alternateMode )
     {
-      // Phase 1: Global quasi-uniform warm scan across [minBound, maxBound] so SA immediately sees the global basin
-      const double frac = ( state->warmSteps <= 1 )
-        ? 0.5
-        : static_cast<double>( state->step - 1 ) / static_cast<double>( state->warmSteps - 1 );
-      const double jitter = ( state->rng.generateDouble() - 0.5 ) * ( state->maxBound - state->minBound ) / std::max( 2, state->warmSteps );
-      candidate = ParamModelerFit::quantizeAnnealingValue(
-        state->minBound + frac * ( state->maxBound - state->minBound ) + jitter,
-        state->minBound, state->maxBound, state->precisionUnit );
+      if ( state->step <= state->pass1End )
+      {
+        const int stageStep = state->step;
+        const int stageLen = state->pass1End;
+        const int warmEnd = std::clamp( stageLen / 4, 4, 10 );
+        const int polishStart = std::max( warmEnd + 1, stageLen - 3 );
+        phasePrefix = tr( "[1/3 Fix first end] " );
+        if ( stageStep <= warmEnd )
+        {
+          inWarmPhase = true;
+          const double frac = warmEnd <= 1 ? 0.5 : static_cast<double>( stageStep - 1 ) / static_cast<double>( warmEnd - 1 );
+          const double jitter = ( state->rng.generateDouble() - 0.5 ) * ( state->maxBound - state->minBound ) / std::max( 2, warmEnd );
+          candidate = ParamModelerFit::quantizeAnnealingValue(
+            state->minBound + frac * ( state->maxBound - state->minBound ) + jitter,
+            state->minBound, state->maxBound, state->precisionUnit );
+        }
+        else if ( stageStep < polishStart )
+        {
+          allowUpwardAccept = true;
+          const double progress = static_cast<double>( stageStep - warmEnd ) / static_cast<double>( std::max( 1, polishStart - warmEnd ) );
+          stepRadius = std::max( state->precisionUnit * 2.0, state->searchHalfRange * ( 1.0 - 0.70 * progress ) );
+        }
+        else
+        {
+          const int k = stageStep - polishStart + 1;
+          const int offsetSteps = ( ( k + 1 ) / 2 ) * ( ( k % 2 == 1 ) ? 1 : -1 );
+          candidate = ParamModelerFit::quantizeAnnealingValue(
+            state->bestValue + offsetSteps * state->precisionUnit,
+            state->minBound, state->maxBound, state->precisionUnit );
+        }
+      }
+      else if ( state->step <= state->pass2End )
+      {
+        if ( state->step == state->pass1End + 1 )
+        {
+          curveWidget->addPhaseMarker( state->step );
+          commitBestToStageBaseline( state->secondDeriv );
+          state->temperature = std::max( 0.02, state->initialTemp * 0.85 );
+          state->stagnationSteps = 0;
+        }
+        const int stageStep = state->step - state->pass1End;
+        const int stageLen = state->pass2End - state->pass1End;
+        const int warmEnd = std::clamp( stageLen / 4, 4, 10 );
+        const int polishStart = std::max( warmEnd + 1, stageLen - 3 );
+        activeCoolingRate = state->pass2CoolingRate;
+        phasePrefix = tr( "[2/3 Switch fixed end] " );
+        if ( stageStep <= warmEnd )
+        {
+          inWarmPhase = true;
+          const double frac = warmEnd <= 1 ? 0.5 : static_cast<double>( stageStep - 1 ) / static_cast<double>( warmEnd - 1 );
+          const double jitter = ( state->rng.generateDouble() - 0.5 ) * ( state->maxBound - state->minBound ) / std::max( 2, warmEnd );
+          candidate = ParamModelerFit::quantizeAnnealingValue(
+            state->minBound + frac * ( state->maxBound - state->minBound ) + jitter,
+            state->minBound, state->maxBound, state->precisionUnit );
+        }
+        else if ( stageStep < polishStart )
+        {
+          allowUpwardAccept = true;
+          const double progress = static_cast<double>( stageStep - warmEnd ) / static_cast<double>( std::max( 1, polishStart - warmEnd ) );
+          stepRadius = std::max( state->precisionUnit * 2.0, state->searchHalfRange * ( 1.0 - 0.70 * progress ) );
+        }
+        else
+        {
+          const int k = stageStep - polishStart + 1;
+          const int offsetSteps = ( ( k + 1 ) / 2 ) * ( ( k % 2 == 1 ) ? 1 : -1 );
+          candidate = ParamModelerFit::quantizeAnnealingValue(
+            state->bestValue + offsetSteps * state->precisionUnit,
+            state->minBound, state->maxBound, state->precisionUnit );
+        }
+      }
+      else
+      {
+        if ( state->step == state->pass2End + 1 )
+        {
+          curveWidget->addPhaseMarker( state->step );
+          commitBestToStageBaseline( state->firstDeriv );
+          state->stagnationSteps = 0;
+        }
+        else if ( state->step == state->pass3Mid + 1 )
+        {
+          commitBestToStageBaseline( state->secondDeriv );
+          state->stagnationSteps = 0;
+        }
+        phasePrefix = tr( "[3/3 Bidirectional polish] " );
+        const int k = ( state->step <= state->pass3Mid )
+          ? ( state->step - state->pass2End )
+          : ( state->step - state->pass3Mid );
+        const int offsetSteps = ( ( k + 1 ) / 2 ) * ( ( k % 2 == 1 ) ? 1 : -1 );
+        candidate = ParamModelerFit::quantizeAnnealingValue(
+          state->bestValue + offsetSteps * state->precisionUnit,
+          state->minBound, state->maxBound, state->precisionUnit );
+      }
     }
-    else if ( state->step <= mainEndStep )
+    else
     {
-      // Phase 2: Fast Simulated Annealing (Cauchy-Lorentz jump distribution + re-annealing from best if stagnated)
-      if ( state->stagnationSteps >= 10 )
+      const int mainEndStep = state->maxSteps - state->refineSteps;
+      if ( state->step <= state->warmSteps )
+      {
+        inWarmPhase = true;
+        const double frac = ( state->warmSteps <= 1 )
+          ? 0.5
+          : static_cast<double>( state->step - 1 ) / static_cast<double>( state->warmSteps - 1 );
+        const double jitter = ( state->rng.generateDouble() - 0.5 ) * ( state->maxBound - state->minBound ) / std::max( 2, state->warmSteps );
+        candidate = ParamModelerFit::quantizeAnnealingValue(
+          state->minBound + frac * ( state->maxBound - state->minBound ) + jitter,
+          state->minBound, state->maxBound, state->precisionUnit );
+      }
+      else if ( state->step <= mainEndStep )
+      {
+        allowUpwardAccept = true;
+        const double saProgress = static_cast<double>( state->step - state->warmSteps ) /
+                                  static_cast<double>( std::max( 1, mainEndStep - state->warmSteps ) );
+        stepRadius = std::max( state->precisionUnit * 2.0,
+                               state->searchHalfRange * ( 1.0 - 0.70 * saProgress ) );
+      }
+      else
+      {
+        const int k = state->step - mainEndStep;
+        const int offsetSteps = ( ( k + 1 ) / 2 ) * ( ( k % 2 == 1 ) ? 1 : -1 );
+        candidate = ParamModelerFit::quantizeAnnealingValue(
+          state->bestValue + offsetSteps * state->precisionUnit,
+          state->minBound, state->maxBound, state->precisionUnit );
+      }
+    }
+
+    if ( allowUpwardAccept )
+    {
+      if ( state->stagnationSteps >= 8 )
       {
         state->currentValue = state->bestValue;
         state->currentEnergy = state->bestEnergy;
         state->temperature = std::max( state->temperature, state->initialTemp * 0.45 );
         state->stagnationSteps = 0;
       }
-      const double saProgress = static_cast<double>( state->step - state->warmSteps ) /
-                                static_cast<double>( std::max( 1, mainEndStep - state->warmSteps ) );
       const double tempRatio = std::clamp( state->temperature / std::max( 1e-4, state->initialTemp ), 0.02, 1.0 );
-      const double radius = std::max( state->precisionUnit * 2.0,
-                                      state->searchHalfRange * ( 1.0 - 0.70 * saProgress ) );
-      const double delta = ParamModelerFit::cauchyAnnealingDelta( state->rng.generateDouble(), tempRatio, radius );
+      const double delta = ParamModelerFit::cauchyAnnealingDelta( state->rng.generateDouble(), tempRatio, stepRadius );
       candidate = ParamModelerFit::quantizeAnnealingValue(
         state->currentValue + delta, state->minBound, state->maxBound, state->precisionUnit );
       if ( std::abs( candidate - state->currentValue ) < state->precisionUnit * 0.5 )
@@ -3960,22 +4287,13 @@ void ParamModelerDock::showAutoFineTuneDialog()
           state->currentValue + dir * state->precisionUnit, state->minBound, state->maxBound, state->precisionUnit );
       }
     }
-    else
-    {
-      // Phase 3: Fine local grid polishing around bestValue (±1..±5 precision steps)
-      const int k = state->step - mainEndStep;
-      const int offsetSteps = ( ( k + 1 ) / 2 ) * ( ( k % 2 == 1 ) ? 1 : -1 );
-      candidate = ParamModelerFit::quantizeAnnealingValue(
-        state->bestValue + offsetSteps * state->precisionUnit,
-        state->minBound, state->maxBound, state->precisionUnit );
-    }
 
     const double prevVal = state->currentValue;
     const double actualCandidate = applyCandidateValue( candidate );
     const bool refreshColorsNow = ( state->step % 4 == 0 );
     QVector<int> fitBuckets;
     const auto candMetrics = evaluateCurrentDock( refreshColorsNow ? &fitBuckets : nullptr );
-    const double candEnergy = ParamModelerFit::annealingEnergy( candMetrics, m_fitTolerance, state->objective );
+    const double candEnergy = evaluateCandidateEnergy( candMetrics, actualCandidate );
 
     bool improvedBest = false;
     if ( candEnergy < state->bestEnergy - 1e-9 )
@@ -3985,6 +4303,7 @@ void ParamModelerDock::showAutoFineTuneDialog()
       state->bestTx = poseTranslateX();
       state->bestTy = poseTranslateY();
       state->bestTz = poseTranslateZ();
+      state->bestOffsetRatio = state->activeEntry.coupledOffsetSpin ? state->activeEntry.coupledOffsetSpin->value() : 0.0;
       state->bestMetrics = candMetrics;
       state->stagnationSteps = 0;
       improvedBest = true;
@@ -3997,10 +4316,10 @@ void ParamModelerDock::showAutoFineTuneDialog()
     curveWidget->appendPoint( candMetrics.rmse, state->bestMetrics.rmse );
 
     const double deltaE = candEnergy - state->currentEnergy;
-    const bool accept = ( state->step <= state->warmSteps )
+    const bool accept = inWarmPhase
       ? improvedBest
       : ( ( deltaE <= 0.0 ) ||
-          ( state->step <= mainEndStep && state->temperature > 1e-6 &&
+          ( allowUpwardAccept && state->temperature > 1e-6 &&
             state->rng.generateDouble() < std::exp( -deltaE / state->temperature ) ) );
 
     if ( accept )
@@ -4022,16 +4341,16 @@ void ParamModelerDock::showAutoFineTuneDialog()
       updateFaceFitView( modelRotationMatrix( this ), fitBuckets );
     }
 
-    state->temperature *= state->coolingRate;
-    const QString header = tr( "Annealing step %1/%2 (T = %3)" )
-                             .arg( state->step ).arg( state->maxSteps ).arg( state->temperature, 0, 'f', 4 );
+    state->temperature *= activeCoolingRate;
+    const QString header = phasePrefix + tr( "Annealing step %1/%2 (T = %3)" )
+                                           .arg( state->step ).arg( state->maxSteps ).arg( state->temperature, 0, 'f', 4 );
     statusLabel->setText( formatStatus( header, actualCandidate, candMetrics ) );
 
     if ( state->step >= state->maxSteps )
       finishAnnealing( true );
   } );
 
-  connect( startBtn, &QPushButton::clicked, dialog, [this, state, paramCombo, fixedEndCombo, rangeSpin, objectiveCombo, iterSpin, tempSpin, progressBar, curveWidget, startBtn, stopBtn, restoreBtn, stepTimer, evaluateCurrentDock, applyCandidateValue, derivativeForMode]() {
+  connect( startBtn, &QPushButton::clicked, dialog, [this, state, paramCombo, fixedEndCombo, rangeSpin, objectiveCombo, iterSpin, tempSpin, progressBar, curveWidget, startBtn, stopBtn, restoreBtn, stepTimer, evaluateCurrentDock, evaluateCandidateEnergy, applyCandidateValue, derivativeForMode, computeStageBounds]() {
     const int idx = paramCombo->currentIndex();
     if ( idx < 0 || idx >= state->entries.size() || !state->entries[idx].spin )
       return;
@@ -4042,8 +4361,41 @@ void ParamModelerDock::showAutoFineTuneDialog()
     state->snapshotTx = poseTranslateX();
     state->snapshotTy = poseTranslateY();
     state->snapshotTz = poseTranslateZ();
+    state->snapshotOffsetRatio = state->activeEntry.coupledOffsetSpin ? state->activeEntry.coupledOffsetSpin->value() : 0.0;
     state->snapshotRemainder = m_dimensionTranslationRemainder;
     state->hasSnapshot = true;
+
+    {
+      AutoFineTuneSnapshot snap;
+      snap.primitive = this->primitiveType();
+      snap.paramLabel = state->activeEntry.label;
+      snap.paramValue = spin->value();
+      if ( QWidget *page = ui->stackedWidgetParams->currentWidget() )
+      {
+        for ( QDoubleSpinBox *s : page->findChildren<QDoubleSpinBox *>() )
+        {
+          if ( s && !s->isReadOnly() )
+            snap.pageSpinValues.append( qMakePair( QPointer<QDoubleSpinBox>( s ), s->value() ) );
+        }
+      }
+      snap.tx = state->snapshotTx;
+      snap.ty = state->snapshotTy;
+      snap.tz = state->snapshotTz;
+      snap.rx = poseRotateX();
+      snap.ry = poseRotateY();
+      snap.rz = poseRotateZ();
+      snap.remainder = state->snapshotRemainder;
+      while ( m_autoFineTuneHistory.size() >= 20 )
+        m_autoFineTuneHistory.removeFirst();
+      m_autoFineTuneHistory.push_back( std::move( snap ) );
+    }
+
+    state->stageBaseValue = state->snapshotValue;
+    state->stageBaseTx = state->snapshotTx;
+    state->stageBaseTy = state->snapshotTy;
+    state->stageBaseTz = state->snapshotTz;
+    state->stageBaseOffsetRatio = state->snapshotOffsetRatio;
+    state->stageBaseRemainder = state->snapshotRemainder;
 
     state->initialValue = spin->value();
     state->currentValue = spin->value();
@@ -4051,42 +4403,81 @@ void ParamModelerDock::showAutoFineTuneDialog()
     state->bestTx = state->snapshotTx;
     state->bestTy = state->snapshotTy;
     state->bestTz = state->snapshotTz;
+    state->bestOffsetRatio = state->snapshotOffsetRatio;
 
     state->maxSteps = iterSpin->value();
     state->warmSteps = std::clamp( state->maxSteps / 6, 6, 16 );
     state->refineSteps = std::clamp( state->maxSteps / 8, 6, 12 );
+    state->pass1End = std::clamp( ( state->maxSteps * 42 ) / 100, 10, state->maxSteps - 10 );
+    state->pass2End = std::clamp( ( state->maxSteps * 84 ) / 100, state->pass1End + 8, state->maxSteps - 4 );
+    state->pass3Mid = state->pass2End + std::max( 2, ( state->maxSteps - state->pass2End ) / 2 );
     state->step = 0;
     state->stagnationSteps = 0;
     state->searchHalfRange = rangeSpin->value();
     state->precisionUnit = std::pow( 10.0, -spin->decimals() );
     if ( spin->singleStep() > state->precisionUnit )
       state->precisionUnit = std::min( spin->singleStep(), 0.01 );
-    state->minBound = std::max( spin->minimum(), state->initialValue - state->searchHalfRange );
-    state->maxBound = std::min( spin->maximum(), state->initialValue + state->searchHalfRange );
-    if ( state->minBound == 0.0 && spin->minimum() == 0.0 && spin != ui->spinBoxICOffsetX && spin != ui->spinBoxICOffsetY &&
-         spin != ui->spinBoxCylHemiBulge && spin != ui->spinBoxFTMiddleRise )
-      state->minBound = std::max( state->minBound, state->precisionUnit );
+    computeStageBounds( state->initialValue );
 
     state->initialTemp = tempSpin->value();
     state->temperature = state->initialTemp;
     const double endTemp = 0.004;
-    state->coolingRate = std::pow( endTemp / std::max( endTemp * 1.1, state->temperature ), 1.0 / std::max( 1, state->maxSteps ) );
     state->objective = static_cast<ParamModelerFit::AnnealingObjective>( objectiveCombo->currentData().toInt() );
     state->rng.seed( static_cast<quint32>( QDateTime::currentMSecsSinceEpoch() & 0xFFFFFFFF ) );
 
+    state->hasAxialQuantiles = false;
+    if ( state->activeEntry.supportsAlternatingEnds && state->activeEntry.axis.lengthSquared() > 0.0f )
+    {
+      state->worldUnitAxis = modelRotationMatrix( this ).mapVector( state->activeEntry.axis ).normalized();
+      state->hasAxialQuantiles = ParamModelerFit::computeAxialQuantiles(
+        m_fitCloudPoints, state->worldUnitAxis, state->cloudAxialLow, state->cloudAxialHigh );
+    }
+
     const auto initM = evaluateCurrentDock();
-    const double initE = ParamModelerFit::annealingEnergy( initM, m_fitTolerance, state->objective );
+    const double initE = evaluateCandidateEnergy( initM, state->initialValue );
     state->initialMetrics = initM;
     state->bestMetrics = initM;
     state->currentEnergy = initE;
     state->bestEnergy = initE;
 
-    // Resolve fixed-end derivative (if AutoBestEnd, probe lower/upper/center at 4 sample points and pick the best anchor)
-    const auto selectedMode = fixedEndCombo->isVisible()
+    const auto selectedMode = fixedEndCombo->isEnabled()
       ? static_cast<ParamModelerFit::AnnealingFixedMode>( fixedEndCombo->currentData().toInt() )
-      : ParamModelerFit::AnnealingFixedMode::KeepLowerEndFixed;
-    if ( state->activeEntry.axis.lengthSquared() > 0.0f &&
-         selectedMode == ParamModelerFit::AnnealingFixedMode::AutoBestEnd )
+      : ParamModelerFit::AnnealingFixedMode::KeepCenterFixed;
+    state->alternateMode = state->activeEntry.supportsAlternatingEnds &&
+                           selectedMode == ParamModelerFit::AnnealingFixedMode::AlternateBothEnds;
+
+    if ( state->alternateMode )
+    {
+      // Probe fixing End A (deriv=0) vs End B (deriv=1) first, and start with whichever end has more improvement room.
+      double bestFirstDeriv = 0.0;
+      double bestProbeEnergy = initE;
+      for ( double candDeriv : { 0.0, 1.0 } )
+      {
+        state->derivative = candDeriv;
+        for ( double f : { -0.6, -0.25, 0.25, 0.6 } )
+        {
+          const double probe = ParamModelerFit::quantizeAnnealingValue(
+            state->initialValue + f * state->searchHalfRange, state->minBound, state->maxBound, state->precisionUnit );
+          const double actualProbe = applyCandidateValue( probe );
+          const auto m = evaluateCurrentDock();
+          const double e = evaluateCandidateEnergy( m, actualProbe );
+          if ( e < bestProbeEnergy )
+          {
+            bestProbeEnergy = e;
+            bestFirstDeriv = candDeriv;
+          }
+        }
+      }
+      state->firstDeriv = bestFirstDeriv;
+      state->secondDeriv = 1.0 - bestFirstDeriv;
+      state->derivative = state->firstDeriv;
+      applyCandidateValue( state->initialValue );
+      state->coolingRate = std::pow( 0.005 / std::max( 0.01, state->initialTemp ), 1.0 / std::max( 1, state->pass1End ) );
+      state->pass2CoolingRate = std::pow( endTemp / std::max( 0.01, state->initialTemp * 0.85 ),
+                                          1.0 / std::max( 1, state->pass2End - state->pass1End ) );
+    }
+    else if ( ( state->activeEntry.axis.lengthSquared() > 0.0f || state->activeEntry.isRecessInnerSpan ) &&
+              selectedMode == ParamModelerFit::AnnealingFixedMode::AutoBestEnd )
     {
       double bestModeDerivative = 0.0;
       double bestModeEnergy = initE;
@@ -4099,9 +4490,9 @@ void ParamModelerDock::showAutoFineTuneDialog()
         {
           const double probe = ParamModelerFit::quantizeAnnealingValue(
             state->initialValue + f * state->searchHalfRange, state->minBound, state->maxBound, state->precisionUnit );
-          applyCandidateValue( probe );
+          const double actualProbe = applyCandidateValue( probe );
           const auto m = evaluateCurrentDock();
-          const double e = ParamModelerFit::annealingEnergy( m, m_fitTolerance, state->objective );
+          const double e = evaluateCandidateEnergy( m, actualProbe );
           if ( e < bestModeEnergy )
           {
             bestModeEnergy = e;
@@ -4111,10 +4502,12 @@ void ParamModelerDock::showAutoFineTuneDialog()
       }
       state->derivative = bestModeDerivative;
       applyCandidateValue( state->initialValue );
+      state->coolingRate = std::pow( endTemp / std::max( endTemp * 1.1, state->temperature ), 1.0 / std::max( 1, state->maxSteps ) );
     }
     else
     {
       state->derivative = derivativeForMode( state->activeEntry, selectedMode );
+      state->coolingRate = std::pow( endTemp / std::max( endTemp * 1.1, state->temperature ), 1.0 / std::max( 1, state->maxSteps ) );
     }
 
     curveWidget->clearHistory();
@@ -4140,23 +4533,47 @@ void ParamModelerDock::showAutoFineTuneDialog()
     finishAnnealing( false );
   } );
 
-  connect( restoreBtn, &QPushButton::clicked, dialog, [this, state, statusLabel, curveWidget, evaluateCurrentDock, formatStatus, applyCandidateValue]() {
-    if ( !state->hasSnapshot || !state->activeSpin || state->running ) return;
-    applyCandidateValue( state->snapshotValue );
-    setPoseTranslate( state->snapshotTx, state->snapshotTy, state->snapshotTz );
-    m_dimensionTranslationRemainder = state->snapshotRemainder;
+  connect( restoreBtn, &QPushButton::clicked, dialog, [this, state, paramCombo, restoreBtn, statusLabel, curveWidget, evaluateCurrentDock, formatStatus, canRestoreHistory]() {
+    if ( !canRestoreHistory() || state->running ) return;
+    const AutoFineTuneSnapshot snap = m_autoFineTuneHistory.takeLast();
+    {
+      const QScopedValueRollback<bool> suspendHeight( m_suspendHeightCompensation, true );
+      const QScopedValueRollback<bool> suspendAnchor( m_anchorLockCompensating, true );
+      for ( const auto &pair : snap.pageSpinValues )
+      {
+        if ( pair.first )
+          pair.first->setValue( pair.second );
+      }
+      setPoseTranslate( snap.tx, snap.ty, snap.tz );
+      ui->spinBoxROmega->setValue( snap.rx );
+      ui->spinBoxRPhi->setValue( snap.ry );
+      ui->spinBoxRKappa->setValue( snap.rz );
+      if ( m_previewTimer ) m_previewTimer->stop();
+      if ( m_fitTimer ) m_fitTimer->stop();
+    }
+    m_dimensionTranslationRemainder = snap.remainder;
     retargetAnchorLockToCurrentPosition();
     onUpdatePreview();
     if ( m_fitTimer ) m_fitTimer->stop();
     updateFitEvaluation();
+
+    for ( int i = 0; i < state->entries.size() && i < paramCombo->count(); ++i )
+    {
+      if ( state->entries[i].spin )
+        paramCombo->setItemText( i, QStringLiteral( "%1 (%2)" ).arg( state->entries[i].label ).arg( state->entries[i].spin->value(), 0, 'f', 2 ) );
+    }
     const auto m = evaluateCurrentDock();
-    state->bestValue = state->snapshotValue;
-    state->bestTx = state->snapshotTx;
-    state->bestTy = state->snapshotTy;
-    state->bestTz = state->snapshotTz;
+    const double restoredVal = state->activeSpin ? state->activeSpin->value() : snap.paramValue;
+    state->initialValue = restoredVal;
+    state->bestValue = restoredVal;
+    state->bestTx = snap.tx;
+    state->bestTy = snap.ty;
+    state->bestTz = snap.tz;
+    state->initialMetrics = m;
     state->bestMetrics = m;
+    restoreBtn->setEnabled( canRestoreHistory() );
     curveWidget->clearHistory();
-    statusLabel->setText( formatStatus( tr( "Restored to value before annealing" ), state->snapshotValue, m ) );
+    statusLabel->setText( formatStatus( tr( "Restored to value before annealing" ), restoredVal, m ) );
   } );
 
   connect( closeBtn, &QPushButton::clicked, dialog, [dialog, state, finishAnnealing]() {

@@ -272,6 +272,7 @@ private:
   double m_fitTolerance = 0.10;
   QPointer<QDialog> m_fitDetailsDialog;
   QPointer<QLabel> m_fitDetailsLabel;
+  QPointer<QDialog> m_faceFitDialog;
   QPointer<ParamModelerFaceFitView> m_faceFitView;
   QPointer<QComboBox> m_faceFitSelection;
   QPointer<QComboBox> m_faceFitTowerLayer;
@@ -337,6 +338,22 @@ private:
   QPushButton *m_fineTune3DBtn = nullptr;
   QPushButton *m_autoFineTuneBtn = nullptr;
   QPointer<QDialog> m_autoFineTuneDialog;
+  struct AutoFineTuneSnapshot
+  {
+    QString primitive;
+    QString paramLabel;
+    double paramValue = 0.0;
+    QVector<QPair<QPointer<QDoubleSpinBox>, double>> pageSpinValues;
+    double tx = 0.0;
+    double ty = 0.0;
+    double tz = 0.0;
+    double rx = 0.0;
+    double ry = 0.0;
+    double rz = 0.0;
+    QVector3D remainder;
+  };
+  QVector<AutoFineTuneSnapshot> m_autoFineTuneHistory;
+  void clearAutoFineTuneHistory() { m_autoFineTuneHistory.clear(); }
   QPointer<ParamModelerFineTune3DTool> m_fineTune3DTool;
   void toggleFineTune3D();
   void stopFineTune3D();

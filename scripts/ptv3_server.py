@@ -3,6 +3,7 @@ from fastapi import FastAPI, Request
 from pydantic import BaseModel
 from pathlib import Path
 from types import SimpleNamespace
+from collections import OrderedDict
 import contextlib
 import io
 import json
@@ -27,7 +28,8 @@ GABLED_LOG = os.environ.get("PTV3_GABLED_LOG", "").strip()
 _REAL_POPEN = subprocess.Popen
 _GPU_LOCK = threading.Lock()
 _CLS_CACHE = {}
-_REG_CACHE = {}
+_REG_CACHE = OrderedDict()
+_MAX_REG_CACHE = max(1, int(os.environ.get("PTV3_MAX_REG_CACHE", "6")))
 
 STEM_NAMES = {
     "FlatRoofHouse": "cuboid",
@@ -46,11 +48,18 @@ STEM_NAMES = {
     "AngledGableHouse": "twogable",
 }
 
+ALIGN_V16_CLASSES = frozenset({
+    "LShapedHouse",
+    "GableRoofHouse",
+    "FlatTopHipRoofHouse",
+    "RecessedRoofHouse",
+    "ShortRidgeHipRoofHouse",
+})
+ALIGN_V16_SUFFIX = "_v16_align_normals"
+
 BBOX_RESIDUAL_V15_CLASSES = frozenset({
     "FlatRoofHouse",
     "PyramidalRoofHouse",
-    "FlatTopHipRoofHouse",
-    "RecessedRoofHouse",
 })
 BBOX_RESIDUAL_V15_SUFFIX = "_v15_normals"
 
@@ -65,6 +74,8 @@ def regression_log_dir( primitive_type, model_suffix=None ):
         return path if path.is_absolute() else PTV3_DIR / path
     if model_suffix:
         suffix = model_suffix
+    elif REG_SUFFIX == "_v14_normals" and primitive_type in ALIGN_V16_CLASSES:
+        suffix = ALIGN_V16_SUFFIX
     elif REG_SUFFIX == "_v14_normals" and primitive_type in BBOX_RESIDUAL_V15_CLASSES:
         suffix = BBOX_RESIDUAL_V15_SUFFIX
     else:
@@ -176,6 +187,7 @@ def _load_reg_bundle(reg_mod, torch, log_dir):
     cache_key = str(log_path.resolve())
     cached = _REG_CACHE.get(cache_key)
     if cached is not None and cached["mtime_ns"] == mtime_ns:
+        _REG_CACHE.move_to_end(cache_key)
         return cached
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -195,6 +207,11 @@ def _load_reg_bundle(reg_mod, torch, log_dir):
         "device": device,
     }
     _REG_CACHE[cache_key] = bundle
+    _REG_CACHE.move_to_end(cache_key)
+    while len(_REG_CACHE) > _MAX_REG_CACHE:
+        _REG_CACHE.popitem(last=False)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
     return bundle
 
 def _run_cls_in_process(opts, request=None):

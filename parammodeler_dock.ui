@@ -59,12 +59,17 @@
         <addaction name="actPLY"/>
         <addaction name="actDLPointCloud"/>
        </widget>
-       <addaction name="actEvaluationCSV"/>
-       <addaction name="actJSON"/>
-       <addaction name="separator"/>
        <addaction name="menuModelExport"/>
        <addaction name="menuPointCloudExport"/>
+       <addaction name="separator"/>
+       <addaction name="actJSON"/>
+       <addaction name="actEvaluationCSV"/>
        </widget>
+      <widget class="QMenu" name="menuAlignFineTune">
+       <property name="title">
+         <string>Align and Fine-tune</string>
+       </property>
+      </widget>
       <widget class="QMenu" name="menuLoad3D">
        <property name="title">
          <string>Scene</string>
@@ -78,11 +83,11 @@
        <property name="title">
          <string>Dataset</string>
        </property>
-       <addaction name="actLoadedDLPointCloud"/>
+       <addaction name="actCurrentPrimitiveDLDataset"/>
+       <addaction name="actCompleteSelectedDLDatasets"/>
+       <addaction name="actDLDataset"/>
        <addaction name="separator"/>
-        <addaction name="actCurrentPrimitiveDLDataset"/>
-        <addaction name="actCompleteSelectedDLDatasets"/>
-        <addaction name="actDLDataset"/>
+       <addaction name="actLoadedDLPointCloud"/>
       </widget>
       <action name="actEvaluationCSV">
        <property name="text">
@@ -150,6 +155,7 @@
        </property>
       </action>
       <addaction name="menuLoad3D"/>
+      <addaction name="menuAlignFineTune"/>
       <addaction name="menuExport"/>
       <addaction name="menuDataset"/>
      </widget>

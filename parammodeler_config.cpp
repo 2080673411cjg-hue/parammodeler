@@ -27,14 +27,23 @@
 
 static const QString ptv3TowerDefaultSuffix = QStringLiteral( "_v14_normals" );
 static const QString ptv3BboxResidualDefaultSuffix = QStringLiteral( "_v15_normals" );
+static const QString ptv3AlignV16DefaultSuffix = QStringLiteral( "_v16_align_normals" );
+
+static bool isPtv3AlignV16Class( const QString &primitiveType )
+{
+  const QString canonical = ParamModelerPrimitiveNames::canonical( primitiveType );
+  return canonical == QStringLiteral( "LShapedHouse" ) ||
+         canonical == QStringLiteral( "GableRoofHouse" ) ||
+         canonical == QStringLiteral( "FlatTopHipRoofHouse" ) ||
+         canonical == QStringLiteral( "RecessedRoofHouse" ) ||
+         canonical == QStringLiteral( "ShortRidgeHipRoofHouse" );
+}
 
 static bool isPtv3BboxResidualV15Class( const QString &primitiveType )
 {
   const QString canonical = ParamModelerPrimitiveNames::canonical( primitiveType );
   return canonical == QStringLiteral( "FlatRoofHouse" ) ||
-         canonical == QStringLiteral( "PyramidalRoofHouse" ) ||
-         canonical == QStringLiteral( "FlatTopHipRoofHouse" ) ||
-         canonical == QStringLiteral( "RecessedRoofHouse" );
+         canonical == QStringLiteral( "PyramidalRoofHouse" );
 }
 
 static QString setting( const QString &key, const QString &defaultVal )
@@ -304,20 +313,14 @@ QString ptv3TowerRegressionSuffix()
 QString ptv3RegressionSuffix( const QString &primitiveType )
 {
   migratePtv3ModelDefaults();
-  if ( primitiveType == QStringLiteral( "CurvedRoofRoundHouse" ) ||
-       primitiveType == QStringLiteral( "FourStageRoundTower" ) )
-  {
-    const QString suffix = ptv3TowerRegressionSuffix();
-    if ( !suffix.isEmpty() )
-      return suffix;
-  }
   const QString common = setting( QStringLiteral( "parammodeler/ptv3RegressionSuffix" ),
                                   QStringLiteral( "_v14_normals" ) );
-  if ( !primitiveType.isEmpty() &&
-       common == QStringLiteral( "_v14_normals" ) &&
-       isPtv3BboxResidualV15Class( primitiveType ) )
+  if ( !primitiveType.isEmpty() && common == QStringLiteral( "_v14_normals" ) )
   {
-    return ptv3BboxResidualDefaultSuffix;
+    if ( isPtv3AlignV16Class( primitiveType ) )
+      return ptv3AlignV16DefaultSuffix;
+    if ( isPtv3BboxResidualV15Class( primitiveType ) )
+      return ptv3BboxResidualDefaultSuffix;
   }
   return common;
 }
@@ -412,7 +415,6 @@ void showSettingsDialog( QWidget *parent )
   const QString curDataset  = datasetsBaseDir();
   const QString curPtv3ClsLog = ptv3ClassifyLogDir();
   const QString curPtv3Suffix = ptv3RegressionSuffix();
-  const QString curPtv3TowerSuffix = ptv3TowerRegressionSuffix();
 
   // --- line edits ---
   auto *edtPython   = new QLineEdit( curPython, &dlg );
@@ -428,9 +430,7 @@ void showSettingsDialog( QWidget *parent )
   auto *edtDataset  = new QLineEdit( curDataset, &dlg );
   auto *edtPtv3ClsLog = new QLineEdit( curPtv3ClsLog, &dlg );
   auto *edtPtv3Suffix = new QLineEdit( curPtv3Suffix, &dlg );
-  auto *edtPtv3TowerSuffix = new QLineEdit( curPtv3TowerSuffix, &dlg );
-  edtPtv3TowerSuffix->setObjectName( QStringLiteral( "ptv3TowerSuffixEdit" ) );
-  edtPtv3TowerSuffix->setPlaceholderText( QStringLiteral( "留空则跟随通用回归后缀" ) );
+  edtPtv3Suffix->setObjectName( QStringLiteral( "ptv3CommonSuffixEdit" ) );
 
   auto makeBrowse = [&]( QLineEdit *edt, bool dirOnly ) {
     auto *btn = new QPushButton( QStringLiteral( "浏览..." ), &dlg );
@@ -486,9 +486,9 @@ void showSettingsDialog( QWidget *parent )
     hb->addWidget( makeBrowse( edtPtv3ClsLog, true ) );
     form->addRow( QStringLiteral( "PTv3 分类模型目录:" ), hb );
     form->addRow( QStringLiteral( "PTv3 通用回归后缀:" ), edtPtv3Suffix );
-    form->addRow( QStringLiteral( "PTv3 曲面顶圆屋后缀:" ), edtPtv3TowerSuffix );
     auto *ptv3Hint = new QLabel(
-      QStringLiteral( "  通用后缀为 _v14_normals 时，矩形平顶/四坡尖顶/平顶四坡/内凹平顶四类自动路由至 _v15_normals；曲面顶圆屋优先使用单独后缀，留空跟随通用后缀。" ), &dlg );
+      QStringLiteral( "  通用后缀为 _v14_normals 时，L形平顶/双坡顶/平顶四坡/内凹平顶/短脊四坡五类自动路由至 _v16_align_normals，矩形平顶/四坡尖顶两类自动路由至 _v15_normals，其余六类（含曲面顶圆屋）使用 _v14_normals。" ), &dlg );
+    ptv3Hint->setObjectName( QStringLiteral( "ptv3RoutingHintLabel" ) );
     ptv3Hint->setTextFormat( Qt::PlainText );
     ptv3Hint->setWordWrap( true );
     ptv3Hint->setStyleSheet( QStringLiteral( "color: #888; font-size: 11px;" ) );
@@ -510,7 +510,6 @@ void showSettingsDialog( QWidget *parent )
     edtDataset->setText(   QStringLiteral( "E:/pointnet/datasets_aug" ) );
     edtPtv3ClsLog->setText( QStringLiteral( "E:/pointnet/ptv3_simple/logs/ptv3_cls_v16" ) );
     edtPtv3Suffix->setText( QStringLiteral( "_v14_normals" ) );
-    edtPtv3TowerSuffix->setText( ptv3TowerDefaultSuffix );
   } );
 
   auto *btnBox = new QHBoxLayout;
@@ -531,7 +530,6 @@ void showSettingsDialog( QWidget *parent )
     s.setValue( QStringLiteral( "parammodeler/datasetsBase" ),         edtDataset->text() );
     s.setValue( QStringLiteral( "parammodeler/ptv3ClassifyLogDir" ),    edtPtv3ClsLog->text() );
     s.setValue( QStringLiteral( "parammodeler/ptv3RegressionSuffix" ),   edtPtv3Suffix->text() );
-    s.setValue( QStringLiteral( "parammodeler/ptv3TowerRegressionSuffix" ), edtPtv3TowerSuffix->text().trimmed() );
     dlg.accept();
   } );
   QObject::connect( btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject );

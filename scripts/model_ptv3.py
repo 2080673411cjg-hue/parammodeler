@@ -97,9 +97,9 @@ def align_cloud_xy(cloud):
     sin_t = torch.sin(thetas)
     rx = xy_c[:, 0:1] * cos_t - xy_c[:, 1:2] * sin_t
     ry = xy_c[:, 0:1] * sin_t + xy_c[:, 1:2] * cos_t
-    q = torch.tensor([0.01, 0.99], device=cloud.device, dtype=cloud.dtype)
-    qx = torch.quantile(rx, q, dim=0)
-    qy = torch.quantile(ry, q, dim=0)
+    q = torch.tensor([0.01, 0.99], device=cloud.device, dtype=torch.float32)
+    qx = torch.quantile(rx.float(), q, dim=0)
+    qy = torch.quantile(ry.float(), q, dim=0)
     dx = (qx[1] - qx[0]).clamp_min(1e-6)
     dy = (qy[1] - qy[0]).clamp_min(1e-6)
     best = int(torch.argmin(dx * dy).item())
@@ -142,8 +142,8 @@ def pool_spatial_pyramid_features(features, coords, batch, batch_size):
     """Pool 2x2 XY quadrants sorted by voxel occupancy + 16D geometric shape summary."""
     feat_dim = features.shape[1]
     out_rows = []
-    q_probs = torch.tensor([0.02, 0.98], device=features.device, dtype=features.dtype)
-    c_probs = torch.tensor([0.05, 0.95], device=features.device, dtype=features.dtype)
+    q_probs = torch.tensor([0.02, 0.98], device=features.device, dtype=torch.float32)
+    c_probs = torch.tensor([0.05, 0.95], device=features.device, dtype=torch.float32)
     for index in range(batch_size):
         mask = batch == index
         cloud_feat = features[mask]
@@ -153,7 +153,7 @@ def pool_spatial_pyramid_features(features, coords, batch, batch_size):
             raise RuntimeError(f"PTv3 encoder lost cloud {index}")
         xy = cloud_xyz[:, :2]
         if n_vox >= 4:
-            qxy = torch.quantile(xy, q_probs, dim=0)
+            qxy = torch.quantile(xy.float(), q_probs, dim=0).to(xy.dtype)
             xy_min, xy_max = qxy[0], qxy[1]
         else:
             xy_min, xy_max = xy.amin(dim=0), xy.amax(dim=0)
@@ -198,7 +198,7 @@ def pool_spatial_pyramid_features(features, coords, batch, batch_size):
             sm = (u >= edges[s_i]) & (u <= edges[s_i + 1])
             if int(sm.sum().item()) >= 3:
                 vs = v[sm]
-                qv = torch.quantile(vs, c_probs)
+                qv = torch.quantile(vs.float(), c_probs).to(features.dtype)
                 slice_centers.append(0.5 * (qv[0] + qv[1]))
             else:
                 slice_centers.append(features.new_tensor(0.5))
@@ -220,8 +220,8 @@ def pool_regression_pyramid_features(features, coords, batch, batch_size):
     """Pool 2x2 XY quadrants + 4 Z-height layers + 24D spatial/vertical geometry summary."""
     feat_dim = features.shape[1]
     out_rows = []
-    q_probs = torch.tensor([0.02, 0.98], device=features.device, dtype=features.dtype)
-    c_probs = torch.tensor([0.05, 0.95], device=features.device, dtype=features.dtype)
+    q_probs = torch.tensor([0.02, 0.98], device=features.device, dtype=torch.float32)
+    c_probs = torch.tensor([0.05, 0.95], device=features.device, dtype=torch.float32)
     for index in range(batch_size):
         mask = batch == index
         cloud_feat = features[mask]
@@ -230,7 +230,7 @@ def pool_regression_pyramid_features(features, coords, batch, batch_size):
         if n_vox == 0:
             raise RuntimeError(f"PTv3 encoder lost cloud {index}")
         if n_vox >= 4:
-            qxyz = torch.quantile(cloud_xyz, q_probs, dim=0)
+            qxyz = torch.quantile(cloud_xyz.float(), q_probs, dim=0).to(cloud_xyz.dtype)
             xyz_min, xyz_max = qxyz[0], qxyz[1]
         else:
             xyz_min, xyz_max = cloud_xyz.amin(dim=0), cloud_xyz.amax(dim=0)
@@ -291,7 +291,7 @@ def pool_regression_pyramid_features(features, coords, batch, batch_size):
         for ui in range(4):
             um = (u >= u_edges[ui]) & (u < u_edges[ui + 1])
             if int(um.sum().item()) >= 3:
-                qv = torch.quantile(v[um], c_probs)
+                qv = torch.quantile(v[um].float(), c_probs).to(features.dtype)
                 u_vcenters.append(0.5 * (qv[0] + qv[1]) - 0.5)
                 u_ztops.append(w[um].amax())
             else:

@@ -255,9 +255,16 @@ class TowerTrainingTest(unittest.TestCase):
         self.assertEqual(configured.CLS_LOG, configured.PTV3_DIR / "logs/ptv3_cls_v16")
         self.assertEqual(configured.health()["cls_log"], str(configured.CLS_LOG))
         self.assertEqual(configured.REG_SUFFIX, "_v14_normals")
-        v15_classes = {"FlatRoofHouse", "PyramidalRoofHouse", "FlatTopHipRoofHouse", "RecessedRoofHouse"}
+        v16_align_classes = {"LShapedHouse", "GableRoofHouse", "FlatTopHipRoofHouse",
+                             "RecessedRoofHouse", "ShortRidgeHipRoofHouse"}
+        v15_classes = {"FlatRoofHouse", "PyramidalRoofHouse"}
         for old, new, _, slug, _ in PRIMITIVES:
-            expected_suffix = "_v15_normals" if new in v15_classes else "_v14_normals"
+            if new in v16_align_classes:
+                expected_suffix = "_v16_align_normals"
+            elif new in v15_classes:
+                expected_suffix = "_v15_normals"
+            else:
+                expected_suffix = "_v14_normals"
             for alias in (old, new):
                 self.assertEqual(configured.regression_log_dir(alias).name,
                                  f"ptv3_reg_{slug}{expected_suffix}")

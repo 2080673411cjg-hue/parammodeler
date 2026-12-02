@@ -1,6 +1,29 @@
 # Deep Learning Pipeline 完整日志
 
-> 最后更新 2026-11-29
+> 最后更新 2026-12-01
+
+### v2.6.2（2026-12-01） 局部结构几何对齐损失（v16_align）五类接入、顶栏五菜单重构与使用说明更新
+
+- 更新插件版本至 `Version 2.6.2`（[parammodeler.cpp](parammodeler.cpp)），完成可微局部几何对齐损失（`v16_align`）五类新模型训练结果接入、路径弹窗精简、顶栏五菜单重组及「插件使用说明」重写。
+- **可微局部构件 GIoU 与焦点点到表面残差损失（`v16_align`）**：
+  - 新增 [scripts/geometry_align_loss.py](scripts/geometry_align_loss.py)，并接入 [scripts/main_reg.py](scripts/main_reg.py) 与 [scripts/train_ptv3_reg.py](scripts/train_ptv3_reg.py)（参数 `--part_align_loss_weight`、`--surface_align_loss_weight`，均同步至 `E:/pointnet/ptv3_simple/`），新增 7 项单元测试 [tests/test_geometry_align_loss.py](tests/test_geometry_align_loss.py) 全部通过（含数值梯度校验、反置边界框稳健性及 CPU 端到端训练回归）。
+  - 五类基于 `--spatial_pyramid --coupled_geom_loss_weight 0.2 --part_align_loss_weight 0.4 --surface_align_loss_weight 0.5`（含各自的 `v14`/`v15` 分尺度、机载下墙退化或物理分位数包围盒配方）在单卡 RTX 3080 上完成各 100 轮训练（累计约 `4 小时 54 分 06 秒`，日志 `E:/pointnet/ptv3_simple/logs/ptv3_reg_v16_align_train.log`）：
+    - `RecessedRoofHouse`（`ptv3_reg_recessedroof_v16_align_normals`，`01:01:01.6`）：测试集（200 份，已知朝向）`Mean MAE = 0.1009 m`，局部构件 GIoU 损失 `0.1961`（对齐分 `0.8039`）；四向凹陷边距比例 MAE 降至 `0.0129 / 0.0122 / 0.0149 / 0.0155`（较 `v15` 降幅 `21.7%~31.0%`，`R² = 0.9670~0.9799`）；几何朝向（200 份）`Mean MAE = 0.1010 m`、GIoU 损失 `0.1986`（`0.8014`）。
+    - `LShapedHouse`（`ptv3_reg_lshaped_v16_align_normals`，`00:59:04.0`）：已知朝向 `outerLength / outerWidth / cutoutLengthRatio / cutoutWidthRatio / height` MAE 为 `0.2051 / 0.1783 / 0.0107 / 0.0115 / 0.1549`（`Mean MAE = 0.1121`），GIoU 损失 `0.0806`（`0.9194`）；几何朝向（197 份）`Mean MAE = 0.1116`、GIoU 损失 `0.0799`（`0.9201`）。
+    - `FlatTopHipRoofHouse`（`ptv3_reg_flattophip_v16_align_normals`，`01:00:16.7`）：已知朝向 `val_selection_score = 0.0134`，`Mean MAE = 0.0663`，GIoU 损失 `0.1381`（`0.8619`）；几何朝向（200 份）`Mean MAE = 0.0721`、GIoU 损失 `0.1474`（`0.8526`）。
+    - `GableRoofHouse`（`ptv3_reg_gableroof_v16_align_normals`，`00:58:34.2`）：`length / width / totalHeight / wallRatio / ridgeRatio` MAE 为 `0.6767 / 0.3435 / 0.1543 / 0.0125 / 0.0187`（`Mean MAE = 0.2411`），GIoU 损失 `0.1915`（`0.8085`）。
+    - `ShortRidgeHipRoofHouse`（`ptv3_reg_shortridgehip_v16_align_normals`，`00:55:09.6`）：`length / width / totalHeight / wallRatio / ridgeLength / ridgeRatio` MAE 为 `0.4767 / 0.3276 / 0.1811 / 0.0135 / 0.5418 / 0.0181`（`Mean MAE = 0.2598`），GIoU 损失 `0.2557`（`0.7443`）。
+- **插件与服务端三档路由及路径设置弹窗精简**：
+  - 在 [parammodeler_config.cpp](parammodeler_config.cpp) 与 [scripts/ptv3_server.py](scripts/ptv3_server.py)（同步至 `E:/pointnet/ptv3_simple/ptv3_server.py`）中新增 `ALIGN_V16_CLASSES` / `isPtv3AlignV16Class()`：通用后缀为默认 `_v14_normals` 时，`LShapedHouse`、`GableRoofHouse`、`FlatTopHipRoofHouse`、`RecessedRoofHouse`、`ShortRidgeHipRoofHouse` 自动路由至 `_v16_align_normals`，`FlatRoofHouse`、`PyramidalRoofHouse` 自动路由至 `_v15_normals`，其余 6 类（含 `CurvedRoofRoundHouse`）使用 `_v14_normals`。
+  - 从 `ParamModelerConfig::showSettingsDialog()` 中移除独立的「PTv3 曲面顶圆屋后缀」输入行，使 `CurvedRoofRoundHouse` 直接跟随通用后缀，并将三档路由说明统一写入通用后缀下方的提示文本；同步更新 [tests/test_ptv3_model_config.cpp](tests/test_ptv3_model_config.cpp) 与 [tests/test_tower_training.py](tests/test_tower_training.py)。
+- **顶栏五菜单重构与使用说明更新**：
+  - 修改 [parammodeler_dock.ui](parammodeler_dock.ui) 与 [parammodeler_dock.cpp](parammodeler_dock.cpp)：顶栏整理为 **场景 | 对齐与微调 | 导出 | 数据集 | 帮助** 五个一级菜单；「对齐与微调」下分设 **3D 对齐 ▸**（3D 点选对齐、三面拟合角点...、锚点 ▸，并继续关联主面板按钮右键菜单）与 **微调 ▸**（二维微调、三维微调、自动微调（模拟退火）...）；「场景」将「线框」「拟合统计与容差...」置于清理动作之前；「导出」与「数据集」条目按主次顺序重排。
+  - 更新「帮助 → 插件使用说明...」中英文文案（[parammodeler_dock.cpp](parammodeler_dock.cpp) 与 [i18n/parammodeler_zh_CN.ts](i18n/parammodeler_zh_CN.ts) / `.qm`），补充五菜单结构、四类微调方式及 8 档渐变误差着色说明。
+- **两端交替模拟退火（含模型适用性保护）**：
+  - 在 [parammodeler_fit_metrics.h](parammodeler_fit_metrics.h) 中新增 `AnnealingFixedMode::AlternateBothEnds`、`computeAxialQuantiles()`（`0.5% ~ 99.5%` 轴向分位投影）与 `axialOverhangPenalty()`（防止遮挡缺墙时向空处过度外延）。
+  - 在 [parammodeler_dock_alignment.cpp](parammodeler_dock_alignment.cpp) 中按基元几何语义区分参数适用性：8 类正交角锚定建筑的水平长度/宽度及 `RecessedRoofHouse` 内槽长宽启用「两端交替退火」（3 阶段：`[1/3]` 固定首端退火另一端 → `[2/3]` 反转固定端并提交基准退火首端 → `[3/3]` 双向精细抛光，同时同步更新内槽偏移比例与恢复基准）；`AngledGableHouse` `length1` 与各竖向高度保留单侧/中心固定选项；圆柱半径、圆塔各段高度/隆起与角度/比例参数自动锁定为「对称 / 局部参数（保持中心或基准不变）」；补充跨参数合法边界保护与持久化多步撤销栈 `m_autoFineTuneHistory`（关闭弹窗后再打开仍可逐次恢复微调前）；在 [tests/test_fit_metrics.cpp](tests/test_fit_metrics.cpp) 补充轴向悬空惩罚与两端错位立方体双端收敛单测。
+  - 在 [parammodeler_dock.cpp](parammodeler_dock.cpp) 析构前主动销毁非模态微调弹窗；在 [scripts/model_ptv3.py](scripts/model_ptv3.py) 增加 `torch.quantile` FP32 转换兼容 AMP，在 [scripts/ptv3_server.py](scripts/ptv3_server.py) 为回归模型缓存增加 `OrderedDict` LRU 上限（默认 6 个）。
+- **验证**：`parammodeler.cpp`、`parammodeler_config.cpp`、`parammodeler_dock.cpp`、`parammodeler_dock_alignment.cpp` 通过 `scripts/check_plugin_syntax.ps1`；`scripts/test_cornerfit.ps1 -WithModelConfig -WithFit`（含 `test_fit_metrics`、`test_fit_solids`、`test_fit_overlay`、`test_ptv3_model_config`）通过；`tests.test_tower_training`、`tests.test_primitive_names`、`tests.test_aux_units`、`tests.test_geometry_align_loss`、`tests.test_canonical_pipeline`（99 项）及 `tests.test_translations`（6 项）通过；本地编译 `lrelease` 生成完整 `.qm` 翻译。
 
 ### v2.6.1（2026-11-29） 阶段二 v15 接入、渐变色点云着色、模拟退火自动微调与主面板整理
 
